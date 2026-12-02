@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
 from app.services.live_trading.ws_order_transport import submit_bitget_order
 from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
+from app.utils.exchange_request_budget import ExchangeRateLimitError
 
 logger = logging.getLogger(__name__)
 from app.services.live_trading.symbols import to_bitget_um_symbol
@@ -791,11 +792,6 @@ class BitgetMixClient(BaseRestClient):
 
         cache_key = f"{pt}:{sym}:{mc}:{mm}:{hs}:{lv}"
         now = time.time()
-        cached = self._lev_cache.get(cache_key)
-        if cached:
-            ts, ok = cached
-            if ok and (now - float(ts or 0.0)) <= float(self._lev_cache_ttl_sec or 60.0):
-                return True
 
         body: Dict[str, Any] = {
             "symbol": sym,
@@ -1189,6 +1185,8 @@ class BitgetMixClient(BaseRestClient):
                         "detail": last_detail,
                         "fills": last_fills,
                     }
+            except ExchangeRateLimitError:
+                timed_out = True
             except Exception:
                 pass
 

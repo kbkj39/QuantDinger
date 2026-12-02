@@ -4,6 +4,26 @@
 
 This guide defines the minimum checks before moving from backtest or signal mode to real capital. Venue, broker, region, and account type affect available products; the active catalog and account response take precedence over static examples.
 
+## Quick Trade quantity conversion
+
+Quick Trade rejects quote-amount orders with HTTP 400 when it cannot obtain a positive, finite conversion price or calculate a positive, finite base quantity. It never treats the input USDT amount as a base-asset quantity on failure. Rejection happens before derivative account configuration and order submission; no order is automatically retried. Valid limit prices and recent reference prices retain their existing conversion paths. Spot orders explicitly entered in base quantity retain their separate sizing path. Deploy the backend fix for enforcement and the desktop/mobile locale updates for the translated rejection message; no database migration is required.
+
+## Quick Trade position and account reconciliation
+
+Balance reads and draft leverage edits do not configure the exchange account. Configuration occurs on an explicit order path; exchange leverage may still be shared by other positions or strategies using that account and contract. OKX rechecks configured leverage, and Bitget reapplies explicit leverage requests instead of trusting a previous successful setting.
+
+Full closes read current exchange positions, preserve the position's margin mode and normalize contract quantities before submission. An unavailable or malformed snapshot is not evidence of a flat account. Quick Trade position reads do not serve stale success responses after a refresh failure. A submitted order is not a confirmed close; residual retries require confirmed terminal order evidence and are capped by the unfilled requested quantity. Multiple same-side position rows remain blocked when the request cannot uniquely identify the position.
+
+On OKX error `59669`, leverage configuration preserves existing conditional/protective orders by default and fails if the target leverage cannot be confirmed. `OKX_CANCEL_ALL_ALGO_ORDERS=true` explicitly enables the legacy automatic cancellation behavior, including its account-wide fallback; leave it disabled to preserve protection. Deploy the backend and trading workers together for shared adapter fixes, and deploy both desktop and mobile clients for their close/reconciliation updates. No database migration is required.
+
+## Strategy order numeric validation
+
+Live strategy sizing and the order queue reject non-finite quantities, prices and sizing inputs. Quote-to-base conversion rejects overflow and nonzero amounts that underflow to zero, instead of treating them as a flat target. Entry budget checks also reject non-finite balances, positions and calculated limits. Grid sizing skips invalid conversions and invalid normalized quantities before submission. Explicit zero targets and zero-quantity close-all requests retain their exit semantics; exits are not subject to the entry budget cap. These checks apply across the venues using the shared strategy gateway. Deploy the backend and trading workers together; no database migration is required.
+
+## Broker order numeric validation
+
+Alpaca, IBKR, Tiger, Webull and Forthright validate order numbers at both the HTTP entry point and the broker adapter. Required quantities, notionals and limit prices must be positive and finite; optional protection prices may be zero when disabled. NaN, infinity, negative values, booleans and malformed numbers are rejected locally. Alpaca limit-notional conversion also rejects overflow and quantities that round to zero. IBKR bracket orders and Alpaca attached protection validate their inputs before submitting the parent order. Existing share precision, HK board-lot rules and supported notional orders remain in effect. Deploy the backend and any trading workers using these adapters together; no migration is required.
+
 ## Support boundary
 
 | Market | Current live venues | Key limit |
@@ -51,6 +71,24 @@ Active results are refreshed after 30 seconds without hiding the last timestampe
 Confirmed zero-fill cancellations use a guarded local update; concurrent local fills prevent that update. Verification never posts trades, changes positions/cells, starts a runner or submits/cancels exchange orders. Running grids retain their existing poller/actor accounting owner. A partial/full fill not yet posted locally remains visibly pending; for a stopped grid it requires operator review, not automatic repair from this panel. No orders or holdings are deleted by verification. Contract tests cover ordinary spot and USDT swaps for Binance, OKX, Bitget (Classic/UTA), Bybit, Gate and HTX; this is not a live-account certification or support for every product family.
 
 Deploy the updated backend and trading workers together, followed by the desktop frontend for queued/pending/terminal labels. No database migration is required. This path repairs recoverable evidence; it cannot reconstruct records already removed by the exchange's history-retention policy.
+
+## Startup and worker recovery
+
+`STRATEGY_RUNTIME_STARTUP_TIMEOUT_SECONDS` bounds startup readiness polling per
+command (default 900 seconds, minimum 60). It includes historical-data
+loading and is separate from the sandbox callback timeout. Pending readiness
+polls retain the clock even when another controller claims them. Only takeover
+of an expired processing claim by a different worker resets the clock. Restart
+trading workers after changing this environment setting.
+
+Polling runtimes expose readiness before their first risk or signal cycle.
+Deferring a startup command stops its command heartbeat before returning it to
+pending. A terminal startup failure fences and cancels the local runtime without
+submitting closes or cancelling broker orders; an owned runtime lease is released
+after local exit, or allowed to expire if local shutdown times out. Existing
+orders and positions still require reconciliation. Deploy the worker fix before
+starting a previously failed strategy again; do not repair this state by deleting
+lease rows. No database migration is required.
 
 ## While running
 
@@ -146,9 +184,43 @@ The queue boundary and each broker submission attempt check the session again. A
 
 Orders already accepted by a broker, including native brackets, remain broker-managed. Ambiguous submissions retain their client IDs and reconciliation path; this guard neither cancels them nor marks them unsubmitted. Existing broker orders from before deployment must be checked at the broker before assuming they cannot execute at the next open.
 
-Broker-equity runtime prices retain the provider's observation timestamp through quote caching. Automatic protection and portfolio risk use prices only when that timestamp is known, no later than the evaluation time, at most 90 seconds old, and within the current regular-session segment. The 90-second bound accommodates quotes derived from one-minute bars, whose timestamps identify the minute's beginning. Repeated requests or cache hits never renew observation time; unchanged prices with genuinely current timestamps remain usable. An untimed or delayed provider response may remain visible in market-data screens but cannot trigger these live exits. Missing data does not cancel broker-accepted orders or stop reconciliation. Crypto and signal-mode price policies are unchanged.
+Broker-equity runtime prices retain the provider's observation timestamp through quote caching. Automatic protection, portfolio risk and daily rebalancing use prices only when that timestamp is known, no later than the evaluation time, within the configured maximum age, and within the current regular-session segment. **System Settings → Live Trading → Maximum quote age (minutes)** controls `EQUITY_QUOTE_MAX_AGE_MINUTES`: an integer from 1 to 60, default 16. The default accommodates 15-minute delayed feeds; it does not make them real-time. Delayed prices can delay local stops and differ from execution prices. Equity receipt-cache expiry uses the same window, so the shorter crypto receipt timeout does not override it. Repeated requests or cache hits never renew the provider timestamp. Missing, future, out-of-session or expired prices remain blocked; missing data does not cancel broker-accepted orders or stop reconciliation. With a delayed feed, the start of a regular-session segment may still wait until quotes from that segment arrive. Save the setting and restart the trading/runtime workers to apply it consistently across processes. Crypto and signal-mode price policies are unchanged; no database migration is required.
+
+## Large equity universes and market-data diagnosis
+
+Equity quote notices distinguish idle daily probes from held-position coverage. An empty daily portfolio does not produce generic stale/recovered notices for its probe; the full-universe signal check still reports unavailable execution quotes. Missing held-position quotes warn immediately, with affected symbols, sources, ages and the configured limit. Continued or flapping outages produce at most one reminder per five minutes; recovery is logged after 60 seconds of continuously valid quotes for the monitored set. Closed sessions and flat daily portfolios clear the notice episode without claiming feed recovery. These intervals affect reporting only: execution-price filtering and risk checks still run on every cycle, and accepted broker orders continue reconciliation. Crypto and signal-only reporting retain their existing policy. Restart trading/runtime workers to apply; existing log history is retained.
+
+Forthright multi-stock deployments may proceed when only some HK constituents lack current board-lot rules. Creation records the affected symbols; the runtime still skips their orders until valid rules are available. Single-stock deployments, universes with no validated constituent, and other broker validation failures remain blocked. Pool membership is preserved, and US stocks do not require HK board-lot metadata.
+
+The market-catalog sync includes HK and US equities. A complete official directory deactivates absent identities within its own market/exchange scope and reactivates returned identities in one transaction. Historical records, pool membership, positions and trades are retained; inactive HK entries are hidden from the operator specification list. Partial/fallback updates never retire records. Empty or malformed directories, failed downloads, and snapshots more than 20% smaller than the active catalog fail without replacing that catalog. Nasdaq and other-listed directories must both be available. Deploy the backend and catalog-sync workers, then run a successful catalog sync to retire existing stale entries; no migration is required.
+
+HK live strategy instructions for Forthright and Tiger are rounded down to whole board lots before the runtime queues them. Instructions smaller than one lot, or with unavailable lot metadata, are skipped locally with diagnostics; below-lot logs include the requested shares, lot size, target value and one-lot value in HKD. Budget checks and queued quantities use the rounded size. The worker still validates current lot rules and owned inventory before submission. Leftover funds stay in cash: the execution engine does not replace selected stocks, redistribute weights, round up or relax position limits. US fractional shares and signal-only sizing retain their existing behavior. Broker acknowledgments are displayed as submitted, not as rejections; terminal reconciliation logs record the actual broker, status, filled quantity and whether a strategy cancellation was requested, without inferring a broker cancellation reason. Deploy backend/trading workers and desktop/mobile frontends together; no migration or replay of historical orders is performed.
+
+Live US/HK daily strategies without explicit schedules no longer wait for every constituent to have a fresh execution quote. If at least one ready constituent has a valid quote, the strategy evaluates its complete historical panel and universe, then skips each generated order whose symbol lacks a valid execution quote. This applies to entries, additions and exits; skipped intents are reported in logs and marked rejected in the session, without creating pending broker orders. Existing positions and universe membership are not removed, and normal cash/budget guards remain enforced. The signal bar is consumed once, so skipped orders are not automatically replayed when quotes recover during the same bar; the strategy reconsiders them on its next signal. If all constituent quotes are unavailable, evaluation waits and retries. Historical-candle readiness, quote-age/session checks, and runtime protection rules are unchanged.
+
+HK execution quotes use Tencent batches of at most 100 unique symbols, with a 15-second process-local cache shared by batch consumers. Concurrent batch consumers reuse cached results. Responses are matched by security code, not response order. A failed batch ends that fetch pass; missing quotes remain unavailable and are retried on the next cycle instead of falling back to hundreds of individual requests. Tencent HK slash-separated timestamps and compact A-share timestamps are parsed in UTC+8; missing or malformed times remain unknown. Cache reuse never renews the observation time or bypasses freshness/session checks. This reduces a 702-symbol cold quote pass to eight HTTP requests, not a guaranteed latency or data-coverage SLA. Deploy the backend and trading workers together; no migration is required.
+
+Live US/HK daily warmup accepts the declared number of distinct, valid OHLC bars even when a newer listing does not cover the full padded calendar lookback. This exception is limited to runtime warmup; historical backtests still require their requested window. Latest completed-session checks, warmup readiness, and execution-quote freshness remain enforced. A successful HTTP response does not prove that a candle is current.
+
+Daily runtime requests share normalized start dates and completed-session cutoffs across startup clocks. The process cache retains up to `STRATEGY_SHARED_FRAME_CACHE_MAX_SIZE` streams (default 4096), subject to `STRATEGY_SHARED_FRAME_CACHE_MAX_BYTES` (default 256 MiB). Each worker has its own bound. Redis reuse still depends on cache configuration and expiration; this is not a durable historical-data store. Crypto and intraday window rules are unchanged.
+
+HK candle-provider exceptions now permit the next configured fallback. Tencent HTTP 403/429/501 responses open a 60-second process-local cooldown to avoid repeating blocked requests for every stock in a large pool. Already in-flight requests may still fail. No fallback fabricates candles, and public-provider availability or licensed coverage is not guaranteed by this mechanism.
+
+For daily live evaluation, `Daily signal waiting for fresh quotes` lists missing symbols, provider sources and observation ages (up to ten examples). Recovery is logged separately. `Daily signal evaluated` reports the completed signal session and intent count, including zero. Intent count is before broker submission and does not mean filled orders. Compare the same source, parameters, completed session **and strategy-owned positions** when investigating different accounts: a held stock may qualify for continued allocation while an empty account has no new-entry signal. These changes require updated strategy workers; no database migration is needed.
+
+## Binance REST request coordination
+
+Binance public market data and private REST clients share a request guard. With the standard Compose deployment it uses jobs Redis; standalone processes without a configured Redis endpoint use process-local coordination only. `BINANCE_REST_REDIS_URL` overrides the endpoint. All QuantDinger processes/deployments sharing an outbound IP must use the same Redis endpoint and `BINANCE_REST_NAMESPACE`. A configured coordinator outage defers requests rather than falling back to unlimited traffic. Other software using the same IP is outside this guard.
+
+Market data/fee queries and account reads have separate shared budgets, each defaulting to `BINANCE_REST_READS_PER_SECOND=5`. Brief congestion waits at most two seconds; longer waits return a retryable rate-limit error without sending HTTP. These are conservative request-count budgets, not a complete model of Binance endpoint weights. `X-MBX-USED-WEIGHT-1M` at `BINANCE_REST_WEIGHT_SOFT_LIMIT=1800` defers reads until the next minute. Writes do not consume these read budgets, and successful write responses are preserved even if publishing the weight feedback fails. There are no new automatic write retries.
+
+HTTP 429/418 establishes a shared cooldown for all Binance REST traffic, including writes, based on `Retry-After` and any `banned until` timestamp (the longer deadline wins). Without a server deadline the fallback is 60/120 seconds respectively, plus one second of margin. Live hosts share a conservative scope; demo/test hosts are separate. Existing bans must still expire at Binance. Fee reconciliation remains pending and does not perform immediate retry loops; K-line retrieval does not repeatedly retry the same limited venue or label the symbol invalid. Futures execution requests the account's mark price first and fetches a generic quote only if it is unavailable.
+
+Restart affected backend/market-data/trading workers after deploying or changing these environment settings. No migration is required. This guard reduces avoidable load; it cannot guarantee exchange availability or provide local stop execution while quotes/account REST are unavailable.
 
 ## Incident response
+
+For non-Binance REST coordination and official venue references, see [Exchange REST limits](EXCHANGE_REST_LIMITS.md).
 
 1. Stop new entries and additions.
 2. Record deployment, account, instrument, order IDs, timestamps, and errors.
@@ -156,3 +228,59 @@ Broker-equity runtime prices retain the provider's observation timestamp through
 4. Before cancelling or reducing, confirm the action cannot cross protected manual inventory.
 5. Stop the strategy or use emergency stop if risk continues to grow.
 6. Do not restart until the root cause and ledger are reconciled.
+
+
+## Attached protection capabilities and uncertain submissions
+
+Manual Quick Trade validates protection before placing the entry:
+
+| Path | Fixed TP/SL | Percentage trailing |
+| --- | --- | --- |
+| Binance / OKX / Bitget swaps | Native | Native; Binance accepts ratios 0.001–0.1 |
+| Gate / HTX swaps | Native | Native; HTX minimum ratio 0.001 |
+| Bybit swaps | Native | Percentage attachment rejected; native distance uses a different contract |
+| Crypto spot | Rejected | Rejected |
+| Alpaca US stocks | Native bracket/OTO | Rejected |
+| IBKR US / HK stocks | Attached bracket children | Native trailing child on limit entries only |
+| Tiger US / HK stocks | Native legs on limit entries only | Native trailing leg on limit entries only |
+| Webull US stocks | Native combo; whole shares only | Attached trailing not integrated |
+| Forthright manual orders | Unchanged; not integrated | Unchanged; not integrated |
+| Agent paper orders | Rejected until simulated protection is implemented | Rejected |
+
+API ratios use decimals (`0.02` = 2%, `0.05` = 5%). Desktop and mobile inputs use percentages (`2` = 2%) and convert once. Activation without a trailing
+ratio, negative/non-finite values, and conflicting aliases are invalid.
+Short-entry activation ratios of 1 or more are rejected before entry because they would produce a nonpositive activation price.
+Web, Agent and MCP calls share these checks. Stock strategy protection remains
+runtime-owned by default; this table concerns manual entry APIs.
+
+Strategy percentage trailing on Bybit stays runtime-owned: its native
+`trailingStop` is an absolute price distance for the account position, not a
+percentage of the running extreme for a strategy allocation. HTX ratios below 0.001 and Binance ratios outside its native range stay runtime-owned rather than being silently clamped. Such markers must never be shown as native attachment. Gate and HTX native trailing uses filled contract quantities; unknown HTX position mode prevents submission. With no activation gain configured, Gate starts immediately and HTX uses the entry price as its activation threshold. Native order execution, price source and lifetime follow the venue rules; HTX uses `optimal_20`, which does not guarantee a complete fill.
+
+Quick Trade persists the entry and `dispatching` before sending protective
+legs. The reconciler serializes account/instrument mutations, reloads the row,
+and claims each new cumulative-fill boundary before submission. Partial fills
+use distinct stable protection IDs. A fully filled order with pending
+protection remains eligible even after fee/history reconciliation finishes.
+Each acknowledged leg is retained if a later leg fails.
+
+A timeout/crash after the dispatch boundary leaves an uncertain exchange write.
+It is **not automatically replayed**: the row becomes `failed` with a review
+message, including any known acknowledgements. Check exchange orders and the
+remaining position before repairing missing protection. Do not repeat the entry.
+There is no local Quick Trade stop monitor as a fallback. Strategies retain their
+existing runtime protection. Runtime protection still depends on a running
+executor, usable prices and the market's execution session.
+
+Alpaca, IBKR, Tiger and Webull distinguish confirmed protection children from parent acceptance. Alpaca requests nested children; failure of that read preserves the accepted entry. Tiger checks child orders once. Webull verifies child identities and statuses when returned in the combo response; a parent-only response remains unconfirmed. Unknown/rejected child status requires broker-side review. Both tickets display that warning without repeating the entry. Stock broker orders use their broker order views, not the crypto Quick Trade protection journal.
+
+Stock percentage trailing cannot be combined with a fixed stop or an activation-gain parameter; a fixed take-profit is allowed. Desktop/mobile stock close tickets do not attach new opening protection. Tiger/Webull child orders use DAY validity and regular trading sessions; IBKR children use GTC. Expiration must not be mistaken for permanent coverage. Existing native order query/cancel screens are not a universal manager for every new conditional-order family: use the venue's order view to verify, modify or cancel orders not listed locally. Standalone Alpaca/Webull trailing orders, Bybit distance-based position trailing and crypto spot OCO are separate integrations, not implemented by these attached-entry controls. Forthright native strategy orders are explicitly deferred.
+
+No database migration is required; the journal is stored in existing
+`qd_quick_trades.raw_result._quick_trade` metadata. Existing `failed` protection
+rows require exchange reconciliation by the operator rather than blind retries.
+
+Deploy the backend and trading workers together with both clients. Offline adapter/receipt tests do not certify a live account, regional availability or venue execution.
+
+References: [Gate futures](https://www.gate.com/docs/developers/apiv4/en/futures/), [HTX USDT swaps](https://huobiapi.github.io/docs/usdt_swap/v1/en/), [Tiger orders](https://docs-en.itigerup.com/docs/place-order), [Webull stock orders](https://developer.webull.com/apis/docs/trade-api/stock/), [Alpaca orders](https://docs.alpaca.markets/us/docs/orders-at-alpaca), [IBKR trailing stops](https://www.interactivebrokers.com/docs/tws-api/order-types/trailing-stop), [Bybit trading-stop](https://bybit-exchange.github.io/docs/v5/position/trading-stop),
+[Binance algo orders](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/New-Algo-Order).
