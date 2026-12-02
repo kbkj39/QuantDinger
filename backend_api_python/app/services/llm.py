@@ -446,11 +446,13 @@ class LLMService:
             session.close()
         return response
 
-    @staticmethod
-    def _chat_completion_token_field(base_url: str) -> str:
-        if urlsplit(base_url).hostname == "api.openai.com":
-            return "max_completion_tokens"
-        return "max_tokens"
+    def _chat_completion_options(self, base_url: str, model: str, temperature: float) -> Dict[str, Any]:
+        is_openai = urlsplit(base_url).hostname == "api.openai.com"
+        max_tokens = self.get_max_tokens()
+        if is_openai and model == "gpt-6.2-sol":
+            return {"max_completion_tokens": max_tokens, "reasoning_effort": "medium"}
+        token_field = "max_completion_tokens" if is_openai else "max_tokens"
+        return {"temperature": temperature, token_field: max_tokens}
 
     def _call_openai_compatible(self, messages: list, model: str, temperature: float, 
                                  api_key: str, base_url: str, timeout: int,
@@ -470,8 +472,7 @@ class LLMService:
         data = {
             "model": model,
             "messages": messages,
-            "temperature": temperature,
-            self._chat_completion_token_field(base_url): self.get_max_tokens(),
+            **self._chat_completion_options(base_url, model, temperature),
         }
         
         # AtlasCloud documents the OpenAI-compatible ChatCompletion shape, but
@@ -960,8 +961,7 @@ class LLMService:
         data = {
             "model": model,
             "messages": messages,
-            "temperature": temperature,
-            self._chat_completion_token_field(base_url): self.get_max_tokens(),
+            **self._chat_completion_options(base_url, model, temperature),
             "stream": True,
         }
         response = self._llm_post(url, headers=headers, json_payload=data, timeout=timeout, stream=True)
