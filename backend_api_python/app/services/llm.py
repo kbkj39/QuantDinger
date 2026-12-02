@@ -9,6 +9,7 @@ import os
 import requests
 from typing import Dict, Any, Optional, List
 from enum import Enum
+from urllib.parse import urlsplit
 
 from app.utils.logger import get_logger
 from app.config import APIKeys
@@ -445,6 +446,12 @@ class LLMService:
             session.close()
         return response
 
+    @staticmethod
+    def _chat_completion_token_field(base_url: str) -> str:
+        if urlsplit(base_url).hostname == "api.openai.com":
+            return "max_completion_tokens"
+        return "max_tokens"
+
     def _call_openai_compatible(self, messages: list, model: str, temperature: float, 
                                  api_key: str, base_url: str, timeout: int,
                                  use_json_mode: bool = True, allow_response_format_retry: bool = False) -> str:
@@ -464,7 +471,7 @@ class LLMService:
             "model": model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": self.get_max_tokens(),
+            self._chat_completion_token_field(base_url): self.get_max_tokens(),
         }
         
         # AtlasCloud documents the OpenAI-compatible ChatCompletion shape, but
@@ -954,7 +961,7 @@ class LLMService:
             "model": model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": self.get_max_tokens(),
+            self._chat_completion_token_field(base_url): self.get_max_tokens(),
             "stream": True,
         }
         response = self._llm_post(url, headers=headers, json_payload=data, timeout=timeout, stream=True)
