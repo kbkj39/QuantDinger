@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from app.services.market.instrument_products import PRODUCT_CRYPTO
+from app.services.market.names import listing_filter, normalize_catalog_keyword, search_condition
 from app.services.openapi_brokers.symbols import equity_symbol
 from app.utils.db import get_db_connection
 
@@ -104,6 +105,19 @@ def get_market_asset(
         )
         rows = cur.fetchall() or []
         cur.close()
+    if not rows and not asset_id and market in {'HKStock','USStock'}:
+        from app.services.market.data_scope import canonical_equity_symbol
+        canonical = canonical_equity_symbol(market,symbol)
+        aliases = {canonical}
+        if market == 'HKStock' and canonical.isdigit():
+            for code in {canonical,str(int(canonical))}:
+                aliases.update({code+'.HK','HK'+code,'HK.'+code})
+        elif market == 'USStock':
+            aliases.add(canonical.replace('.','-'))
+        # Exact IDs and symbols remain stable; aliases never silently merge assets.
+        rows = _get_asset_aliases(market,sorted(aliases),product_type,underlying_market,underlying_symbol)
+        if len(rows)>1:
+            raise AssetResolutionError('market.assetAmbiguous')
     if not rows:
         return None
     if len(rows) > 1 and not product_type and not asset_id:
@@ -111,13 +125,25 @@ def get_market_asset(
     return normalize_asset_row(rows[0])
 
 
+def _get_asset_aliases(market, aliases, product_type, underlying_market, underlying_symbol):
+    with get_db_connection() as db:
+        cur = db.cursor()
+        try:
+            placeholders=','.join('?' for _ in aliases)
+            cur.execute(f'''SELECT id,asset_key,market,symbol,name,asset_class,product_type,
+                underlying_market,underlying_symbol,is_active FROM qd_market_assets
+                WHERE is_active=1 AND market=? AND UPPER(symbol) IN ({placeholders})
+                AND (?='' OR product_type=?) AND (?='' OR underlying_market=?)
+                AND (?='' OR UPPER(underlying_symbol)=UPPER(?)) LIMIT 2''',
+                (market,*aliases,product_type,product_type,underlying_market,underlying_market,underlying_symbol,underlying_symbol))
+            return cur.fetchall() or []
+        finally:
+            cur.close()
+
+
 def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[dict[str, Any]]:
     normalized_market = _clean(market)
-    normalized_keyword = _clean(keyword).upper()
-    if normalized_market == 'HKStock' and not normalized_keyword.isdigit():
-        canonical = equity_symbol(normalized_keyword, 'HKStock')
-        if re.fullmatch(r'\d{5}\.HK', canonical):
-            normalized_keyword = canonical[:-3]
+    normalized_keyword = normalize_catalog_keyword(normalized_market, keyword)
     safe_limit = max(1, min(int(limit or 20), 100))
     if not normalized_market or (not normalized_keyword and normalized_market != 'Futures'):
         return []
@@ -136,6 +162,13 @@ def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[
             futures_clause += " AND s.product_meta::jsonb->>'root' = ?"
             catalog_params.append(normalized_keyword)
             like_value = '%%'
+    name_clause, name_params = search_condition(
+        normalized_market, 'qd_market_assets.symbol',
+        ['qd_market_assets.name', 'qd_market_assets.underlying_symbol'], normalized_keyword,
+    )
+    if like_value == '%%':
+        name_clause, name_params = '1 = 1', []
+    listing_clause, listing_params = listing_filter(normalized_market, 'qd_market_assets.symbol', 's.exchange')
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute(
@@ -144,10 +177,11 @@ def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[
                    underlying_market, underlying_symbol, is_active
             FROM qd_market_assets
             WHERE market = ? AND is_active = 1
-              AND (UPPER(symbol) LIKE ? OR UPPER(name) LIKE ? OR UPPER(underlying_symbol) LIKE ?)
+              AND {name_clause}
               AND EXISTS (
                 SELECT 1 FROM qd_market_symbols s
                 WHERE s.asset_id = qd_market_assets.id AND s.is_active = 1
+                {listing_clause}
                 {futures_clause}
               )
             ORDER BY
@@ -157,9 +191,8 @@ def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[
             """,
             (
                 normalized_market,
-                like_value,
-                like_value,
-                like_value,
+                *name_params,
+                *listing_params,
                 *catalog_params,
                 normalized_keyword,
                 f"{normalized_keyword}%",

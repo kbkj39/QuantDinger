@@ -326,6 +326,7 @@ class IndicatorSignalAlertService:
             output.get("backgroundColors", output.get("backgrounds", [])),
         )
         latest_signal = self._latest_chart_signal(signals, df)
+        from app.services.market_data_service import market_data
 
         return _json_safe({
             "indicator": {
@@ -336,6 +337,7 @@ class IndicatorSignalAlertService:
             "symbol": symbol,
             "timeframe": timeframe,
             "candles": df.to_dict(orient="records"),
+            "server_feed": bool(market_data.prefix(market, payload.get("exchange_id"), payload.get("market_type"))),
             "plots": plots,
             "layers": layers,
             "signals": signals,
@@ -563,7 +565,7 @@ class IndicatorSignalAlertService:
             logger.warning("Indicator signal alert evaluation failed for %s: %s", task_id, exc)
             logger.debug(traceback.format_exc())
             self._mark_checked(task_id, next_check=next_check, last_error=str(exc)[:1000])
-            return {"triggered": False, "reason": "error", "error": str(exc)}
+            return {"triggered": False, "reason": "error", "error": "indicatorIde.signalAlert.testFailed"}
 
     def _sanitize_payload(
         self,

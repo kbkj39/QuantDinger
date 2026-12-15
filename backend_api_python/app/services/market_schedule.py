@@ -71,15 +71,16 @@ def equity_data_market(market: str, product=None, api_family: str = "") -> str:
 def equity_bar_session_date(value, market: str):
     stamp = pd.Timestamp(value)
     stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
-    return (stamp.tz_convert("Asia/Hong_Kong") if market == "HKStock" else stamp).date()
+    zone = {"HKStock": "Asia/Hong_Kong", "CNStock": "Asia/Shanghai", "AStock": "Asia/Shanghai"}.get(market)
+    return (stamp.tz_convert(zone) if zone else stamp).date()
 
 
 def equity_daily_bar_cutoff(market: str, now: Optional[datetime] = None) -> pd.Timestamp:
     """Include provider daily labels only through the last completed session."""
     session = latest_completed_session(market, now, data_delay_minutes=15)
     day = pd.Timestamp(session).tz_localize(None)
-    if market == "HKStock":
-        day = day.tz_localize("Asia/Hong_Kong").tz_convert("UTC").tz_localize(None)
+    if market in {"HKStock", "CNStock", "AStock"}:
+        day = day.tz_localize("Asia/Shanghai").tz_convert("UTC").tz_localize(None)
     return day + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
 
 
@@ -255,6 +256,23 @@ def is_equity_market_open(market: str, now: Optional[datetime] = None) -> bool:
     if pd.notna(break_start) and _python_utc(break_start) <= current < _python_utc(break_end):
         return False
     return True
+
+
+def valid_us_portfolio_mark(observed: float, now: Optional[datetime] = None) -> bool:
+    """Accept delayed intraday data or the last session close, including early closes."""
+    current = _utc(now)
+    if not observed or observed > current.timestamp() + 5:
+        return False
+    calendar = _calendar("USStock")
+    session = calendar.date_to_session(current.astimezone(calendar.tz).date(), direction="previous")
+    if current < _python_utc(calendar.session_open(session)):
+        session = calendar.previous_session(session)
+    start = _python_utc(calendar.session_open(session))
+    end = _python_utc(calendar.session_close(session))
+    stamp = datetime.fromtimestamp(observed, timezone.utc)
+    # Some providers stamp the closing auction a few seconds after the bell.
+    delay = timedelta(minutes=20) if current < end else timedelta(minutes=1)
+    return max(start, min(current, end) - delay) <= stamp <= end + timedelta(seconds=30)
 
 
 def is_equity_bar_close(market: str, closed_at: datetime) -> bool:

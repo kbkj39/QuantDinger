@@ -2,8 +2,9 @@
 Market API routes (local-only).
 Provides watchlist, market metadata, symbol search, and pricing helpers for the frontend.
 """
-from flask import g, jsonify, request
+from flask import g, jsonify, request, Response
 from app.openapi.blueprint import HumanBlueprint as Blueprint
+import threading
 import traceback
 
 from app.utils.logger import get_logger
@@ -30,6 +31,7 @@ from app.services.market.watchlist import (
 )
 from app.services.market_context import default_crypto_exchange_id
 from app.utils.request_guard import RequestGuardError, cache_key, guarded_cached
+from app.services.market_data_service import market_data
 from app.utils.market_visibility import filter_market_items
 
 logger = get_logger(__name__)
@@ -235,17 +237,24 @@ def get_symbol_capabilities():
 
 @market_blp.route('/assets/search', methods=['GET'])
 def search_assets():
-    """Search the logical asset catalog used by user watchlists."""
+    """Search the logical asset catalog used by user watchlists.
+
+    Matches codes, source names and active aliases, including Simplified and
+    Traditional Chinese variants. Results retain their catalog asset_id.
+    The name field follows X-App-Lang (or language / Accept-Language), using
+    a stored translation when available; name_original retains the source name.
+    """
     try:
         market = (request.args.get('market') or '').strip()
         keyword = (request.args.get('keyword') or '').strip()
         limit = int(request.args.get('limit') or 20)
         if not market or (not keyword and market != 'Futures'):
             return jsonify({'code': 1, 'msg': 'success', 'data': []})
+        from app.services.market.names import request_localized_names
         return jsonify({
             'code': 1,
             'msg': 'success',
-            'data': search_market_assets(market=market, keyword=keyword, limit=limit),
+            'data': request_localized_names(search_market_assets(market=market, keyword=keyword, limit=limit)),
         })
     except Exception as e:
         logger.error(f"search_assets failed: {str(e)}")
@@ -283,10 +292,15 @@ def asset_capabilities():
 @market_blp.route('/watchlist/get', methods=['GET'])
 @login_required
 def get_watchlist():
-    """Get watchlist for the current user."""
+    """Get watchlist for the current user.
+
+    Names use the same request-language preference as asset search, with the
+    source value in name_original. Saved user_id / asset_id associations are unchanged.
+    """
     try:
         _ensure_watchlist_table()
-        rows = list_watchlist(g.user_id)
+        from app.services.market.names import request_localized_names
+        rows = request_localized_names(list_watchlist(g.user_id))
         return jsonify({'code': 1, 'msg': 'success', 'data': rows})
     except Exception as e:
         logger.error(f"get_watchlist failed: {str(e)}")
@@ -330,13 +344,83 @@ def remove_watchlist():
         logger.error(traceback.format_exc())
         return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
 
+@market_blp.route('/watchlist/stream', methods=['GET'])
+@market_blp.doc(
+    security=[{"HumanJWT": []}],
+    responses={
+        "200": {"description": "Authenticated quote snapshots and changes; bounded streams or single-frame fallback",
+                "headers": {"X-Quote-Reconnect-Ms": {"description": "Minimum reconnect delay in milliseconds",
+                                                   "schema": {"type": "integer"}}},
+                "content": {"text/event-stream": {"schema": {"type": "string"}}}},
+        "401": {"description": "Authentication required"},
+        "503": {"description": "Shared snapshot service unavailable; use watchlist/prices"},
+    },
+)
+@login_required
+def stream_watchlist_prices():
+    """Stream only the authenticated user's watched assets; renew auth on reconnect."""
+    from app.services.market.quote_stream import (
+        QuoteSnapshotStore, stream_watchlist_quotes, acquire_stream_slot, release_stream_slot,
+    )
+
+    rows = get_user_watchlist_pairs(g.user_id)
+    store = QuoteSnapshotStore()
+    slot = acquire_stream_slot()
+    lease = None
+    try:
+        store.touch(rows)
+        if slot:
+            lease = store.acquire_stream(g.user_id)
+    except Exception:
+        if slot:
+            release_stream_slot()
+        return jsonify({'code': 0, 'msg': 'market.quotesUnavailable', 'data': []}), 503
+    if slot and lease is None:
+        release_stream_slot()
+        slot = False
+
+    cleanup_lock = threading.Lock()
+    cleaned = False
+
+    def cleanup():
+        nonlocal cleaned
+        with cleanup_lock:
+            if cleaned:
+                return
+            cleaned = True
+        try:
+            if lease:
+                store.release_stream(lease)
+        except Exception:
+            pass
+        finally:
+            if slot:
+                release_stream_slot()
+
+    def generate():
+        try:
+            yield from stream_watchlist_quotes(rows, store, lifetime=25 if slot else 0, registered=True)
+        except Exception:
+            logger.debug("Watchlist stream disconnected", exc_info=True)
+        finally:
+            cleanup()
+
+    response = Response(generate(), mimetype='text/event-stream', headers={
+        'Cache-Control': 'no-cache, no-store', 'X-Accel-Buffering': 'no',
+        'X-Quote-Reconnect-Ms': '500' if slot else '1000',
+        'Access-Control-Expose-Headers': 'X-Quote-Reconnect-Ms',
+    })
+    response.call_on_close(cleanup)
+    return response
+
+
 @market_blp.route('/watchlist/prices', methods=['GET'])
 @login_required
 def get_watchlist_prices():
     """Get realtime prices for the current user's watchlist."""
     try:
         user_id = g.user_id
-        cache_id = cache_key("watchlist_prices", user_id, default_crypto_exchange_id())
+        cache_id = cache_key("watchlist_prices", user_id, default_crypto_exchange_id(), market_data.namespace)
 
         def _compute():
             watchlist = get_user_watchlist_pairs(user_id)
@@ -357,7 +441,14 @@ def get_watchlist_prices():
             max_concurrent=8,
             cache_if=lambda rows: not rows or all(float(row.get('price') or 0) > 0 for row in rows),
         )
-        return jsonify({'code': 1, 'msg': 'success', 'data': results})
+        from app.services.market.quote_stream import update_snapshot_age
+        import time
+        now = time.time() * 1000
+        snapshots = [dict(quote) for quote in results]
+        for quote in snapshots:
+            if "received_at_ms" in quote:
+                update_snapshot_age(quote, now)
+        return jsonify({'code': 1, 'msg': 'success', 'data': snapshots})
     except RequestGuardError as e:
         return jsonify({'code': 0, 'msg': str(e), 'data': []}), e.status_code
     except Exception as e:
@@ -392,15 +483,8 @@ def get_price():
         if validation_err:
             return jsonify({'code': 0, 'msg': validation_err, 'data': None}), 400
         
-        result = guarded_cached(
-            cache_key("market_price", market, exchange_id, market_type, instrument_id, symbol),
-            lambda: get_single_price(market, symbol, exchange_id, market_type, instrument_id),
-            ttl_sec=5,
-            stale_ttl_sec=120,
-            timeout_sec=6,
-            namespace="market_price",
-            max_concurrent=12,
-        )
+        # The shared quote reader already coalesces REST misses and labels stale results.
+        result = get_single_price(market, symbol, exchange_id, market_type, instrument_id)
         
         return jsonify({
             'code': 1,

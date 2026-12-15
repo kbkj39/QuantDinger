@@ -1,5 +1,9 @@
 import base64
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Event
+from time import time
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.services.openapi_brokers.forthright import ForthrightClient, ForthrightConfig
+from app.services.openapi_brokers import forthright
 from app.services.openapi_brokers.clients import BrokerApiError
 from app.services.broker_market_policy import validate_strategy_config
 
@@ -26,6 +31,78 @@ def config():
 def client(config, monkeypatch):
     monkeypatch.setattr('app.services.market.hk_board_lots.board_lot_rule', lambda symbol: {"lot_size": 100})
     return ForthrightClient(config)
+
+
+def test_request_pacing_is_shared_per_app_without_blocking_other_apps(config, monkeypatch):
+    first = ForthrightClient(config)
+    same_app = ForthrightClient(replace(config, account_id="other-test-account"))
+    other_app = ForthrightClient(replace(config, app_id="OPA_other"))
+    sleeping = Event()
+    resume = Event()
+
+    def wait_for_slot(delay):
+        assert delay == pytest.approx(1.05)
+        sleeping.set()
+        assert resume.wait(5)
+
+    def post(*args, **kwargs):
+        return SimpleNamespace(ok=True, json=lambda: {"status": 0, "data": []})
+
+    monkeypatch.setattr(forthright, "_request_pacers", defaultdict(forthright._RequestPacer))
+    monkeypatch.setattr(forthright, "time", SimpleNamespace(
+        monotonic=lambda: 10.0, sleep=wait_for_slot, time=time,
+    ))
+    for api in (first, same_app, other_app):
+        monkeypatch.setattr(api.session, "post", post)
+
+    assert first.get_positions() == []
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        paced = executor.submit(same_app.get_positions)
+        try:
+            assert sleeping.wait(2)
+            assert executor.submit(other_app.get_positions).result(2) == []
+            assert not paced.done()
+        finally:
+            resume.set()
+        assert paced.result(2) == []
+
+
+@pytest.mark.parametrize('exchange,quantity,cost,price,expected', [
+    ('HK', 100, 353.1, 359.2, 610),
+    ('US', .0706, 58.610125, 59.125, .036350175),
+    ('US', -.0706, 58.610125, 59.125, -.036350175),
+    ('US', 10, 59, 59, 0),
+    ('US', 10, None, 59, None),
+    ('US', 10, 0, 59, None),
+    ('US', 10, 59, None, None),
+    ('US', 10, 59, 0, None),
+    ('US', 10, 59, 'NaN', None),
+    ('US', 10, 59, 'invalid', None),
+])
+def test_stock_position_pnl_uses_signed_shares_and_available_average_cost(
+    client, monkeypatch, exchange, quantity, cost, price, expected,
+):
+    monkeypatch.setattr(client, '_query', lambda _: [{
+        'exchange_code': exchange, 'product_code': '00700' if exchange == 'HK' else 'INTC',
+        'quality': quantity, 'avg_buying_price': cost, 'price': price,
+        'pnl_cost': 1, 'is_valid_pnl_cost': 1,
+    }])
+    row = client.get_positions()[0]
+    if expected is None:
+        assert row['unrealized_pnl'] is None
+    else:
+        assert row['unrealized_pnl'] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize('quantity', [.0706, 10.0706])
+def test_us_fractional_sell_preserves_four_decimal_shares(client, monkeypatch, quantity):
+    calls = []
+    monkeypatch.setattr(client, '_trade', lambda method, **payload: calls.append(payload) or {'order_id': 'F1'})
+    result = client.place_market_order(symbol='INTC', side='sell', quantity=quantity,
+                                       market_type='USStock', reference_price=59.1)
+    assert result.success
+    assert calls[0]['order_qty'] == quantity
+    assert calls[0]['side'] == 'S'
 
 
 def test_official_signature_vector(client):
@@ -548,6 +625,24 @@ def test_error_details_redact_request_secrets(client):
     assert all(value not in details["message"] for value in [client.config.private_key, client.config.trade_password, client.config.app_id, "4321"])
 
 
+def test_order_rejection_logs_sanitized_broker_reason_without_retry(client, monkeypatch, caplog):
+    result = {'status': 10022, 'info': (
+        f'Selling restricted\n{client.config.private_key} {client.config.trade_password} '
+        f'{client.config.app_id} {client.account_id}'
+    )}
+    calls = []
+    response = SimpleNamespace(ok=True, status_code=200, json=lambda: result)
+    monkeypatch.setattr(client.session, 'post', lambda *a, **kw: calls.append(kw) or response)
+    with pytest.raises(BrokerApiError):
+        client._post('/stock/trade/place_order', {'trade_account': client.account_id})
+    assert len(calls) == 1
+    message = caplog.records[-1].getMessage()
+    assert 'code=10022' in message and 'Selling restricted' in message
+    assert '\n' not in message
+    for secret in (client.config.private_key, client.config.trade_password, client.config.app_id, client.account_id):
+        assert secret not in message
+
+
 def test_success_snapshot_never_uses_guessed_encoding(client):
     response = requests.Response()
     response._content = '{"status":0,"data":{"name":"港币"}}'.encode("gb18030")
@@ -723,6 +818,7 @@ def test_recorded_authorization_is_tenant_scoped_and_survives_reload(app, client
     from contextlib import contextmanager
     from flask import g
     from app.routes import openapi_brokers as routes
+    from app.services.openapi_brokers import forthright_authorization as authorization
     stored = {"encrypted_config": json.dumps(asdict(client.config))}
     statements = []
     class Cursor:
@@ -739,8 +835,9 @@ def test_recorded_authorization_is_tenant_scoped_and_survives_reload(app, client
     @contextmanager
     def connection():
         yield SimpleNamespace(cursor=Cursor, commit=lambda: None)
-    monkeypatch.setattr(routes, "get_db_connection", connection)
-    monkeypatch.setattr(routes, "encrypt_credential_blob", lambda text: text)
+    monkeypatch.setattr(authorization, "get_db_connection", connection)
+    monkeypatch.setattr(authorization, "encrypt_credential_blob", lambda text: text)
+    monkeypatch.setattr(authorization, "decrypt_credential_blob", lambda text: text)
     monkeypatch.setattr(routes, "decrypt_credential_blob", lambda text: text)
     monkeypatch.setattr(routes, "_rows", lambda user, broker: [{"id": 18, **stored}] if user == 101 else [])
     monkeypatch.setattr(routes, "_broker_id", lambda value: value)

@@ -5,6 +5,7 @@ from flask import jsonify, request
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 import traceback
 
+from app.config import CacheConfig
 from app.services.kline import KlineService
 from app.services.indicator_market_data import (
     IndicatorMarketDataService,
@@ -15,6 +16,7 @@ from app.utils.logger import get_logger
 from app.services.market.watchlist import validate_watchlist_pair
 from app.services.market_context import MarketContext, SUPPORTED_CRYPTO_EXCHANGE_IDS
 from app.utils.request_guard import RequestGuardError, cache_key, guarded_cached
+from app.services.market_data_service import market_data
 
 logger = get_logger(__name__)
 
@@ -24,22 +26,7 @@ indicator_market_data_service = IndicatorMarketDataService(kline_service)
 
 
 def _latest_kline_ttl(timeframe: str) -> int:
-    tf = (timeframe or '').strip()
-    return {
-        '1m': 3,
-        '3m': 4,
-        '5m': 5,
-        '15m': 8,
-        '30m': 10,
-        '1H': 10,
-        '4H': 15,
-        '1D': 30,
-        '1W': 60,
-        '1h': 10,
-        '4h': 15,
-        '1d': 30,
-        '1w': 60,
-    }.get(tf, 10)
+    return CacheConfig.KLINE_CACHE_TTL.get((timeframe or "").strip(), 10)
 
 
 def _guard_policy(timeframe: str, limit: int, before_time):
@@ -120,16 +107,23 @@ def get_kline():
         logger.info(f"Requesting K-lines: {market}:{symbol}, timeframe={timeframe}, limit={limit}")
         
         policy = _guard_policy(timeframe, limit, before_time)
+        prefix = market_data.prefix(market, exchange_id, market_type)
+        # Keep history, small refreshes and adapters exact. Crypto uses a 300-row single-page cap.
+        tail_limit = {"Crypto": 300, "USStock": 500}.get(market, 0)
+        share_tail = not before_time and not prefix and 100 <= limit <= tail_limit
+        window = tail_limit if share_tail else limit
+        cache_status = {}
         klines = guarded_cached(
             cache_key(
-                "indicator_kline_history_v2", market, symbol, timeframe, limit, before_time or "",
+                prefix + "indicator_kline_history_v3",
+                market, symbol, timeframe, window, before_time or "",
                 exchange_id or "", market_type or "", instrument_id,
             ),
             lambda: kline_service.get_kline(
                 market=market,
                 symbol=symbol,
                 timeframe=timeframe,
-                limit=limit,
+                limit=window,
                 before_time=before_time,
                 exchange_id=exchange_id,
                 market_type=market_type,
@@ -139,6 +133,8 @@ def get_kline():
             stale_ttl_sec=policy['stale_ttl_sec'],
             timeout_sec=policy['timeout_sec'],
             namespace="indicator_kline",
+            cache_if=bool,
+            cache_status=cache_status,
             max_concurrent=policy['max_concurrent'],
         )
         
@@ -157,6 +153,8 @@ def get_kline():
                 'hint': 'tiingo_subscription' if (market == 'Forex' and timeframe == '1m') else None
             })
         
+        if share_tail:
+            klines = klines[-limit:]
         return jsonify({
             'code': 1,
             'msg': 'success',
@@ -164,6 +162,9 @@ def get_kline():
             'meta': {
                 'market_context': context.as_dict(),
                 'bar_count': len(klines),
+                'server_feed': bool(prefix),
+                'stale': cache_status.get("stale", False),
+                'cache': cache_status.get("cache", "miss"),
             },
         })
         
@@ -210,6 +211,11 @@ def get_multi_kline_context():
             payload.get('instrument_id') or payload.get('instrumentId') or ''
         ).strip() or None
         base_count = max(1, min(int(payload.get('base_count') or 300), 1000))
+        before_time = payload.get('before_time')
+        if before_time is not None:
+            if isinstance(before_time, bool) or not isinstance(before_time, (int, float)) or before_time <= 0 or before_time > 253402300799:
+                raise ValueError('Invalid before_time')
+            before_time = int(before_time)
         requests = normalize_indicator_data_requests(payload.get('requests') or [])
 
         if not symbol:
@@ -256,6 +262,7 @@ def get_multi_kline_context():
             symbol=symbol,
             base_timeframe=base_timeframe,
             base_count=base_count,
+            before_time=before_time,
             requests=requests,
             exchange_id=exchange_id,
             market_type=market_type,

@@ -14,8 +14,9 @@ import time
 import threading
 import uuid
 import requests
+from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -26,9 +27,48 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 from .base import BrokerApiError, BrokerOrderResult, _HttpClient
 from .symbols import equity_symbol
 from app.utils.broker_order_validation import order_number
+from app.utils.request_priority import Priority, current_priority, request_priority
 
-_request_lock = threading.Lock()
-_next_request = {}
+
+class _RequestPacer:
+    def __init__(self) -> None:
+        self._turn = threading.Condition()
+        self._waiting = []
+        self._sleeping = False
+        self._next_request = 0.0
+
+    def wait(self) -> None:
+        # Age regular reads into the queue after four slots. The sleeper only
+        # paces the gateway, it does not own the next slot until it wakes up.
+        with self._turn:
+            critical = current_priority() == Priority.CRITICAL
+            ticket = (time.monotonic() + (0 if critical else 4.2), object())
+            self._waiting.append(ticket)
+            try:
+                while True:
+                    if self._sleeping or min(self._waiting, key=lambda item: item[0]) is not ticket:
+                        self._turn.wait()
+                        continue
+                    delay = self._next_request - time.monotonic()
+                    if delay <= 0:
+                        self._next_request = time.monotonic() + 1.05
+                        return
+                    self._sleeping = True
+                    self._turn.release()
+                    try:
+                        time.sleep(delay)
+                    finally:
+                        self._turn.acquire()
+                        self._sleeping = False
+                        self._turn.notify_all()
+                    self._next_request = 0
+            finally:
+                self._waiting.remove(ticket)
+                self._turn.notify_all()
+
+
+_request_pacers_lock = threading.Lock()
+_request_pacers = defaultdict(_RequestPacer)
 
 GATEWAYS = {
     "sandbox": "https://test-openapi-gw.techfx88.com",
@@ -100,6 +140,18 @@ class ForthrightClient(_HttpClient):
         self._prefix = "/future/trade" if self.is_futures else "/stock/trade"
         self._device_mac = ":".join(f"{uuid.getnode():012X}"[i:i + 2] for i in range(0, 12, 2))
         self._contracts = None
+        self.authorization_observer = None
+        self.authorization_guard = None
+
+    def _observe_authorization(self, state, started_at):
+        if self.authorization_observer is not None:
+            try:
+                self.authorization_observer(state, started_at)
+            except Exception as exc:
+                # Recording status must never mask or retry a broker response.
+                logging.getLogger(__name__).warning(
+                    "Forthright authorization observation could not be saved (%s)", type(exc).__name__,
+                )
 
     def _headers(self, path: str, body: bytes, *, created=None, nonce=None) -> dict:
         # Forthright requires a SHA-256 Content-Digest of the exact HTTP body,
@@ -126,14 +178,12 @@ class ForthrightClient(_HttpClient):
     def _post(self, path: str, payload: dict):
         mutating = path.endswith(("/place_order", "/cancel_order"))
         error_key = "brokerAccounts.forthright." + ("executionUnknown" if mutating else "serviceUnavailable")
-        # Pace all clients sharing an application, including concurrent UI reads.
-        with _request_lock:
-            rate_key = (self.base_url, self.config.app_id)
-            delay = _next_request.get(rate_key, 0) - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
-            _next_request[rate_key] = time.monotonic() + 1.05
+        # Share pacing across clients for this gateway and application.
+        with _request_pacers_lock:
+            pacer = _request_pacers[self.base_url, self.config.app_id]
+        pacer.wait()
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+        started_at = datetime.now(timezone.utc)
         try:
             response = self.session.post(self.base_url + path, data=body, headers=self._headers(path, body),
                                          timeout=self.timeout, allow_redirects=False)
@@ -150,6 +200,11 @@ class ForthrightClient(_HttpClient):
         if not response.ok or result.get("status") != 0:
             code = result.get("code", result.get("status", response.status_code))
             details = self._error_details(result, response, decoding, payload)
+            if path.endswith("/place_order"):
+                logging.getLogger(__name__).warning(
+                    "forthright order failed: code=%s http_status=%s reason=%s",
+                    details["code"], details["http_status"], details["message"],
+                )
             if code == 10000:
                 exc = ConnectionError(error_key)
                 exc.broker_details = details
@@ -159,8 +214,10 @@ class ForthrightClient(_HttpClient):
             if code == 10008:
                 raise BrokerApiError("brokerAccounts.forthright.serviceUnavailable")
             if code == 10003:
+                self._observe_authorization("needs_sms", started_at)
                 raise BrokerApiError("brokerAccounts.forthright.secondAuthRequired")
             if code == 10005:
+                self._observe_authorization("unknown", started_at)
                 raise BrokerApiError("brokerAccounts.forthright.unlockRequired")
             if code == "ip_forbidden":
                 raise BrokerApiError("brokerAccounts.forthright.ipForbidden")
@@ -169,6 +226,8 @@ class ForthrightClient(_HttpClient):
             exc = BrokerApiError(f"Forthright API error {safe_code}")
             exc.broker_details = details
             raise exc
+        if path in {"/account/unlock", "/account/second_auth"}:
+            self._observe_authorization("verified", started_at)
         return result.get("data")
 
     @staticmethod
@@ -217,7 +276,10 @@ class ForthrightClient(_HttpClient):
     def _query(self, method: str, **payload):
         return self._post(f"{self._prefix}/{method}", {"trade_account": self.account_id, **payload})
 
+    @request_priority()
     def _trade(self, method, **payload):
+        if self.authorization_guard is not None:
+            self.authorization_guard()
         try:
             return self._query(method, **payload)
         except BrokerApiError as exc:
@@ -348,12 +410,26 @@ class ForthrightClient(_HttpClient):
             positions.append({"symbol": symbol, "quantity": qty, "qty": qty,
                               "side": "short" if qty < 0 else "long", "market": market,
                               "avg_entry_price": avg, "current_price": row.get("price"),
-                              "market_value": row.get("market_value"), "unrealized_pnl": None,
+                              "market_value": row.get("market_value"),
+                              "unrealized_pnl": None if self.is_futures else self._stock_unrealized_pnl(row, qty, avg),
                               "currency": row.get("ccy") or ({"HKStock": "HKD", "USStock": "USD"}.get(market)), "raw": row})
             if not self.is_futures and row.get("enable_qty") is not None:
                 available = self._number(row["enable_qty"])
                 positions[-1].update(salable_qty=available, available_qty=available)
         return positions
+
+    @staticmethod
+    def _stock_unrealized_pnl(row, quantity, average):
+        # Use the displayed average cost, not the broker's diluted pnl_cost.
+        try:
+            current = Decimal(str(row.get("price")))
+            cost = Decimal(str(average))
+            if not current.is_finite() or not cost.is_finite() or current <= 0 or cost <= 0:
+                return None
+            pnl = float((current - cost) * Decimal(str(quantity)))
+            return pnl if math.isfinite(pnl) else None
+        except (ValueError, ArithmeticError):
+            return None
 
     @staticmethod
     def _stock_identity(row):
