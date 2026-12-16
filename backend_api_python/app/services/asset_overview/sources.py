@@ -4,6 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 import requests
 
+from app.services.live_trading.base import get_live_trading_proxies
 from .book import CURRENCIES
 
 executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="asset_quotes")
@@ -45,6 +46,7 @@ def rates():
     for attempt in range(2):
         try:
             reply = requests.get("https://api.coinbase.com/v2/exchange-rates?currency=USD",
+                                 proxies=get_live_trading_proxies(),
                                  timeout=6, allow_redirects=False)
             reply.raise_for_status()
             quotes = reply.json()["data"]["rates"]

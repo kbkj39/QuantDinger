@@ -230,13 +230,16 @@ def test_contract_marks_do_not_inflate_balances(monkeypatch):
     assert row["pnl"] is None and row["notional"] is None
 
 
-def test_rate_retry_is_bounded_and_skips_http_denials(monkeypatch):
+@pytest.mark.parametrize("proxies", [None, {"https": "http://proxy.test:8080"}])
+def test_rate_retry_is_bounded_and_skips_http_denials(monkeypatch, proxies):
+    monkeypatch.setattr(sources, "get_live_trading_proxies", lambda: proxies)
     reply = Mock()
     reply.json.return_value = {"data": {"rates": {"HKD": "8"}}}
     get = Mock(side_effect=[sources.requests.Timeout(), reply])
     monkeypatch.setattr(sources.requests, "get", get)
     monkeypatch.setattr(sources.time, "sleep", lambda _: None)
     assert fetch_rates()["HKD"] == 0.125 and get.call_count == 2
+    assert all(call.kwargs["proxies"] == proxies for call in get.call_args_list)
     get.side_effect = sources.requests.HTTPError(response=Mock(status_code=403))
     with pytest.raises(sources.requests.HTTPError):
         fetch_rates()
