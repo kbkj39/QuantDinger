@@ -28,6 +28,8 @@ WRITE_TOOLS = {
     "submit_backtest": False,
     "submit_backtest_batch": False,
     "submit_factor_benchmark": False,
+    "add_information_source": False,
+    "update_information_source": True,
     "add_watchlist": True,
     "remove_watchlist": True,
     "create_signal_alert": True,

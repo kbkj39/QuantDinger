@@ -64,6 +64,7 @@ def register(app) -> None:
     from . import capabilities  # noqa: F401
     from . import trading_data  # noqa: F401
     from . import notifications  # noqa: F401
+    from . import information  # noqa: F401
     from . import admin  # noqa: F401
     from . import me_tokens  # noqa: F401
 

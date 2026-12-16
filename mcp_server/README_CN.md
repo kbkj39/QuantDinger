@@ -42,7 +42,7 @@ Docker 构建默认使用官方 PyPI。需要镜像源时，在 `mcp_server` 目
 
 ## 支持的功能与工具
 
-下面列出全部 80 个工具。精确参数以 MCP 客户端的 `tools/list` 为准；对应 HTTP 接口见 [Agent OpenAPI](../docs/agent/agent-openapi.json)。MCP 顶层参数使用 snake_case；嵌套 `config`、因子定义和 HTTP 请求体按各自契约使用 camelCase。
+下面列出当前源码中的全部 85 个工具。精确参数以 MCP 客户端的 `tools/list` 为准；对应 HTTP 接口见 [Agent OpenAPI](../docs/agent/agent-openapi.json)。MCP 顶层参数使用 snake_case；嵌套 `config`、因子定义和 HTTP 请求体按各自契约使用 camelCase。
 
 | 功能 | Scope | 工具 |
 |---|---:|---|
@@ -55,6 +55,8 @@ Docker 构建默认使用官方 PyPI。需要镜像源时，在 `mcp_server` 目
 | 自定义因子保存与归档 | W | `save_custom_factor`, `archive_custom_factor` |
 | 单因子、多因子与加权组合研究 | B | `submit_factor_study`, `submit_factor_benchmark` |
 | 因子研究历史与结果 | R | `list_factor_runs`, `get_factor_run` |
+| 发现与查看个人订阅、检索资讯 | R | `discover_information_feeds`, `list_information_sources`, `search_information` |
+| 添加、调整、暂停与刷新订阅 | W | `add_information_source`, `update_information_source` |
 | 查看自选列表 | R | `list_watchlist` |
 | 编辑自选列表 | W | `add_watchlist`, `remove_watchlist` |
 | 图表指标契约、校验与指标库 | R | `get_indicator_authoring_contract`, `validate_indicator_code`, `list_indicators`, `get_indicator` |

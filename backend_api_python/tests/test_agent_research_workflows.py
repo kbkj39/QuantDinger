@@ -290,3 +290,21 @@ def test_custom_factor_validation_and_writes_use_owner(client, monkeypatch, auth
     archive.assert_called_once_with(7, 91)
     authorized["scopes"] = "R"
     assert client.delete("/api/agent/v1/research/custom-factors/91", headers=HEADERS).status_code == 403
+
+
+def test_information_gateway_scope_and_owner(client, authorized, monkeypatch):
+    from app.services import information
+    base = "/api/agent/v1/information/sources"
+    add = Mock(return_value={"created": True})
+    monkeypatch.setattr(information, "add_source", add)
+    authorized["scopes"] = "R"
+    assert client.post(base, headers=HEADERS, json={}).status_code == 403
+    authorized["scopes"] = "R,W"
+    assert client.post(base, headers={"Authorization": HEADERS["Authorization"]}, json={}).status_code == 400
+    body = {"url": "https://example.org/feed"}
+    assert client.post(base, headers=HEADERS, json=body).status_code == 200
+    add.assert_called_once_with(7, body)
+    patch = Mock(return_value=None)
+    monkeypatch.setattr(information, "update_source", patch)
+    assert client.patch(base + "/8", headers=HEADERS, json={"enabled": False}).status_code == 404
+    patch.assert_called_once_with(7, 8, {"enabled": False})

@@ -44,7 +44,7 @@ Never place an agent token in prompts, logs, screenshots, source control, or MCP
 
 ## Tool surface
 
-The following inventory lists all 80 tool names. The connected client's `tools/list` response supplies their exact argument schemas; [Agent OpenAPI](../docs/agent/agent-openapi.json) specifies the backing HTTP routes. MCP arguments use snake_case, while nested `config`, factor definitions and HTTP payloads use the documented camelCase keys.
+The following inventory lists all 85 tool names in this checkout. The connected client's `tools/list` response supplies their exact argument schemas; [Agent OpenAPI](../docs/agent/agent-openapi.json) specifies the backing HTTP routes. MCP arguments use snake_case, while nested `config`, factor definitions and HTTP payloads use the documented camelCase keys.
 
 | Capability | Scope | Tools |
 |---|---:|---|
@@ -57,6 +57,8 @@ The following inventory lists all 80 tool names. The connected client's `tools/l
 | Owned custom factor library | W | `save_custom_factor`, `archive_custom_factor` |
 | Single/multi-factor studies and weighted combinations | B | `submit_factor_study`, `submit_factor_benchmark` |
 | Factor history and saved results | R | `list_factor_runs`, `get_factor_run` |
+| Discover, list and search personal feeds | R | `discover_information_feeds`, `list_information_sources`, `search_information` |
+| Subscribe, edit, pause and refresh feeds | W | `add_information_source`, `update_information_source` |
 | Read watchlist | R | `list_watchlist` |
 | Edit watchlist | W | `add_watchlist`, `remove_watchlist` |
 | Chart-indicator contract, validation and library | R | `get_indicator_authoring_contract`, `validate_indicator_code`, `list_indicators`, `get_indicator` |

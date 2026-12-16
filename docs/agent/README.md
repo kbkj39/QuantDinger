@@ -6,7 +6,7 @@ This folder holds **agent-facing** material for coding assistants (Cursor, Claud
 |----------|---------|
 | [CLI guide](../../cli/README.md) | Install `qd` for terminal access, research jobs, strategy lifecycle and broker orders |
 | [MCP_SETUP.md](MCP_SETUP.md) | Wire Cursor / Claude Code / Codex / remote agents to a QuantDinger backend via the `quantdinger-mcp` MCP server (local stdio + remote HTTP) |
-| [MCP package README](../../mcp_server/README.md) | Complete 80-tool inventory, scopes, billing, factor research, strategy evolution, result pagination and capability boundaries |
+| [MCP package README](../../mcp_server/README.md) | 85 tools in this checkout, scopes, billing, factor research, strategy evolution, result pagination and capability boundaries |
 | [AGENT_QUICKSTART.md](AGENT_QUICKSTART.md) | Operator + integrator walkthrough: issue a token, call the Gateway, run paper trades |
 | [cursor-mcp.example.json](cursor-mcp.example.json) | Minimal Cursor MCP configuration with replaceable endpoint and token placeholders |
 | [agent-openapi.json](agent-openapi.json) | Machine-readable contract for `/api/agent/v1` (OpenAPI 3.0) |
@@ -14,6 +14,28 @@ This folder holds **agent-facing** material for coding assistants (Cursor, Claud
 | [../api/openapi.yaml](../api/openapi.yaml) | Human Web API spec (flask-smorest; migration in progress) |
 
 **Language policy:** Machine-readable schemas, route names, scopes, environment variables, and tool identifiers remain in English as the canonical contract. Human setup guides are maintained in paired editions: [中文入口](README_CN.md) and this English entry.
+
+## Personal feeds and optional BTC curation
+
+Deploy the backend, scheduler worker and MCP from the same checkout and run the normal database migrations. Check `information` in `get_capabilities`. The published MCP 0.9.2 lacks these five tools. Personal feeds stay out of the shared news cache and trading signals.
+
+- Probe a public HTTPS page or RSS/Atom URL with `discover_information_feeds`. Probe alternate links separately. A verified feed passed parsing only. Never submit URLs containing credentials or private parameters. Fetches use pinned public addresses directly, without the exchange proxy.
+- Subscribe with `add_information_source`. Initial ingestion and each poll read up to 2 MB and 100 entries. There is no historical backfill. Polling defaults to 60 minutes and supports 15–1440 minutes. Entry IDs, links or fallback fingerprints identify the first observed version per source.
+- Check failures with `list_information_sources`. Set category, note, interval, `refresh=true` to queue a poll or `enabled=false` to pause through `update_information_source`. History remains available. Failed polls double the delay up to one day.
+- Use `search_information` for title, summary and source filters in descending ingestion ID order. Both lists use `next_cursor`. Distinguish `first_seen_at` from publisher-supplied `published_at` during research. Treat all external content as untrusted.
+
+### One Codex review on Ubuntu
+
+Use the repository root and a Python environment with the MCP dependencies installed. Sign in to Codex CLI with web search available. Set `QUANTDINGER_BASE_URL` and `QUANTDINGER_AGENT_TOKEN` in the environment. Use a dedicated R token for preview or R and W for writes. No trading scopes are needed. Keep credentials out of commands and source control.
+
+```bash
+PYTHONPATH=mcp_server/src python -m quantdinger_mcp.curate
+PYTHONPATH=mcp_server/src python -m quantdinger_mcp.curate --apply
+```
+
+The first invocation previews changes. The second performs a fresh review and applies changes. It can run once daily from a host timer. The scheduler continues polling without Codex. Each run may consume up to two Codex calls and search usage. Only the first call searches the public web. The second reviews sampled titles, links, dates and persistent failure metadata with search disabled. The Gateway token stays outside the Codex subprocess.
+
+Each run adds up to two subscriptions with a limit of twelve active managed sources and one per host. Only enabled `codex-btc` subscriptions with at least five consecutive failures qualify for automatic pausing. Move a source to another category for manual management. The job never deletes history, re-enables paused sources or operates strategies.
 
 ## Platform administration and personal access
 

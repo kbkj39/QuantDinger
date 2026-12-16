@@ -11,6 +11,7 @@ def main() -> None:
     from app import create_app
     from app.runtime.process import ShutdownSignal
     from app.startup import _start_scheduler_services
+    from app.services.information import start_information_worker
     from app.services.strategy_command_repository import StrategyCommandRepository
     from app.workers.trading import build_worker_id
 
@@ -33,6 +34,7 @@ def main() -> None:
                     )
                     if leader:
                         _start_scheduler_services()
+                        start_information_worker(shutdown.event)
                 else:
                     leader = repository.renew_process_lease(
                         lease_key=lease_key,
@@ -48,6 +50,7 @@ def main() -> None:
                 )
                 shutdown.event.wait(10)
         finally:
+            shutdown.event.set()
             if leader:
                 repository.release_process_lease(lease_key=lease_key, owner_id=worker_id)
             repository.mark_worker_stopped(worker_id)

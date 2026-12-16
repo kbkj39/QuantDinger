@@ -311,3 +311,13 @@ def test_agent_start_and_log_scopes():
     assert start["x-scope-class"] == "T"
     assert any(p["name"] == "Idempotency-Key" and p["required"] for p in start["parameters"])
     assert paths[prefix + "logs"]["get"]["x-scope-class"] == "R"
+
+
+def test_information_contract_write_keys_and_limits():
+    paths = json.loads((BACKEND_ROOT / "docs/agent/agent-openapi.json").read_text())["paths"]
+    for suffix, method in (("sources", "post"), ("sources/{source_id}", "patch")):
+        operation = paths["/api/agent/v1/information/" + suffix][method]
+        assert operation["x-scope-class"] == "W"
+        assert any(p["name"] == "Idempotency-Key" and p["required"] for p in operation["parameters"])
+        interval = operation["requestBody"]["content"]["application/json"]["schema"]["properties"]["intervalMinutes"]
+        assert (interval["minimum"], interval["maximum"]) == (15, 1440)

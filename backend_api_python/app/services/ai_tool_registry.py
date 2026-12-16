@@ -644,6 +644,11 @@ _MCP_EXTENSION_ROUTES = {
     "list_factors": "/api/agent/v1/research/factors",
     "get_factor": "/api/agent/v1/research/factors/{factor_id}",
     "submit_factor_benchmark": "/api/agent/v1/research/factor-benchmarks",
+    "discover_information_feeds": "/api/agent/v1/information/discover",
+    "list_information_sources": "/api/agent/v1/information/sources",
+    "add_information_source": "/api/agent/v1/information/sources",
+    "update_information_source": "/api/agent/v1/information/sources/{source_id}",
+    "search_information": "/api/agent/v1/information/items",
     "list_watchlist": "/api/agent/v1/research/watchlist",
     "add_watchlist": "/api/agent/v1/research/watchlist",
     "remove_watchlist": "/api/agent/v1/research/watchlist",
@@ -662,6 +667,7 @@ _MCP_EXTENSION_ROUTES = {
     "run_signal_alert": "/api/agent/v1/notifications/signal-alerts/{task_id}/run",
 }
 _MCP_EXTENSION_WRITES = {
+    "add_information_source", "update_information_source",
     "submit_backtest_batch",
     "save_custom_factor",
     "archive_custom_factor",
@@ -684,7 +690,7 @@ MCP_AGENT_TOOLS = MCP_AGENT_TOOLS + tuple(
     ToolDefinition(
         id=f"mcp.{name}",
         category=(
-            "research" if name in {
+            "research" if "/information/" in route or name in {
                 "list_universes", "get_universe", "list_universe_members",
                 "list_factors", "get_factor", "list_watchlist", "add_watchlist",
                 "remove_watchlist", "submit_factor_benchmark", "submit_factor_study",

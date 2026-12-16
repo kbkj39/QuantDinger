@@ -30,7 +30,7 @@ def fresh_module(monkeypatch):
 
 
 def test_mcp_tool_registry_complete(fresh_module):
-    assert len(fresh_module.MCP_TOOL_NAMES) == 80
+    assert len(fresh_module.MCP_TOOL_NAMES) == 85
     # Every exported name should correspond to a registered @mcp.tool function.
     for name in fresh_module.MCP_TOOL_NAMES:
         assert hasattr(fresh_module, name), f"missing tool function: {name}"
@@ -566,3 +566,15 @@ def test_saved_source_backtest_payload_and_result_paging(fresh_module, monkeypat
     assert not payload.get("code")
     fresh_module.get_job_result("owned-job", section="candidates", limit=10, offset=20)
     assert calls[-1] == ("/api/agent/v1/jobs/owned-job/result", {"params": {"section": "candidates", "limit": 10, "offset": 20}})
+
+
+def test_information_tools_preserve_pause_and_require_keys(fresh_module, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fresh_module, "_request", lambda *args, **kw: calls.append((args, kw)))
+    with pytest.raises(ValueError):
+        fresh_module.add_information_source("https://example.org/feed", "")
+    fresh_module.update_information_source(8, "pause-8", enabled=False)
+    assert calls == [(("PATCH", "/api/agent/v1/information/sources/8"),
+                      {"json": {"enabled": False}, "headers": {"Idempotency-Key": "pause-8"}})]
+    fresh_module.search_information("BTC", source_id=8, limit=500)
+    assert calls[-1][1]["params"] == {"keyword": "BTC", "sourceId": 8, "cursor": 0, "limit": 50}
