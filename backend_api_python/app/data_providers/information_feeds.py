@@ -6,6 +6,7 @@ from bs4 import BeautifulSoup
 from lxml import etree
 
 from app.data_providers.asset_events import clean_text, published_at
+from app.services.live_trading.base import get_live_trading_proxies
 from app.services.research_web import fetch_public_bytes
 
 
@@ -70,13 +71,18 @@ def parse_feed(url, body):
     return {"name": clean_text(_text(container, "title")[:1000])[:120], "url": url, "items": items}
 
 
+def _fetch(url):
+    proxy = (get_live_trading_proxies() or {}).get("https")
+    return fetch_public_bytes(public_url(url), timeout=20, max_bytes=2_000_000, proxy=proxy)
+
+
 def read_feed(url):
-    final, body = fetch_public_bytes(public_url(url), timeout=20, max_bytes=2_000_000)
+    final, body = _fetch(url)
     return parse_feed(public_url(final), body)
 
 
 def discover(url):
-    final, body = fetch_public_bytes(public_url(url), timeout=20, max_bytes=2_000_000)
+    final, body = _fetch(url)
     final = public_url(final)
     try:
         feed = parse_feed(final, body)

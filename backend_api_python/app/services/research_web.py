@@ -9,6 +9,7 @@ from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
 import certifi
+import requests
 import urllib3
 from bs4 import BeautifulSoup
 
@@ -16,18 +17,54 @@ from bs4 import BeautifulSoup
 _dns_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="public-dns")
 
 
-def public_target(url: str, *, timeout: float = 8.0) -> tuple[str, str]:
+def _proxy_addresses(host, proxy, timeout):
+    """Resolve the destination via the configured proxy without trusting local DNS."""
+    try:
+        return {str(ipaddress.ip_address(host))}
+    except ValueError:
+        pass
+    if "." not in host or host.rstrip(".").lower().endswith((".local", ".localhost", ".internal")):
+        raise ValueError("Public DNS name required")
+    deadline = monotonic() + timeout
+    for resolver in ("https://dns.google/resolve", "https://cloudflare-dns.com/dns-query"):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Document deadline exceeded")
+        try:
+            reply = requests.get(
+                resolver, params={"name": host, "type": "A"},
+                headers={"Accept": "application/dns-json"}, proxies={"https": proxy},
+                timeout=min(4, remaining), allow_redirects=False,
+            )
+            if reply.status_code != 200:
+                continue
+            data = reply.json()
+            if data.get("Status") != 0:
+                continue
+            addresses = {str(ipaddress.IPv4Address(row["data"])) for row in data.get("Answer", [])
+                         if row.get("type") == 1}
+            if addresses:
+                return addresses
+        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    raise ValueError("Public DNS lookup through proxy failed")
+
+
+def public_target(url: str, *, timeout: float = 8.0, proxy: str | None = None) -> tuple[str, str]:
     parsed = urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
         raise ValueError("Only public HTTPS documents are permitted")
     if parsed.port not in (None, 443):
         raise ValueError("Nonstandard document port")
     host = parsed.hostname.encode("idna").decode("ascii")
-    lookup = _dns_pool.submit(socket.getaddrinfo, host, 443, type=socket.SOCK_STREAM)
-    try:
-        addresses = {item[4][0] for item in lookup.result(timeout=timeout)}
-    finally:
-        lookup.cancel()
+    if proxy:
+        addresses = _proxy_addresses(host, proxy, timeout)
+    else:
+        lookup = _dns_pool.submit(socket.getaddrinfo, host, 443, type=socket.SOCK_STREAM)
+        try:
+            addresses = {item[4][0] for item in lookup.result(timeout=timeout)}
+        finally:
+            lookup.cancel()
     if not addresses or any(not ip.is_global or ip.is_multicast for ip in map(ipaddress.ip_address, addresses)):
         raise ValueError("Document host must resolve only to public addresses")
     # Most Docker bridge networks have no IPv6 route.
@@ -44,20 +81,39 @@ def document_excerpt(text: str, query: str, limit: int = 14000) -> str:
     return "\n[... excerpt ...]\n".join(chunk for _, chunk in chosen)[:limit]
 
 
-def fetch_public_bytes(url: str, *, timeout: float = 8.0, max_bytes: int = 5_000_000) -> tuple[str, bytes]:
+def _proxy_manager(proxy, **options):
+    scheme = urlsplit(proxy).scheme
+    if scheme in ("socks5", "socks5h"):
+        from urllib3.contrib.socks import SOCKSProxyManager
+        return SOCKSProxyManager(proxy, **options)
+    if scheme not in ("http", "https"):
+        raise ValueError("Unsupported proxy scheme")
+    user, password = requests.utils.get_auth_from_url(proxy)
+    headers = urllib3.make_headers(proxy_basic_auth=f"{user}:{password}") if user else {}
+    return urllib3.ProxyManager(proxy, proxy_headers=headers, **options)
+
+
+def fetch_public_bytes(url: str, *, timeout: float = 8.0, max_bytes: int = 5_000_000,
+                       proxy: str | None = None) -> tuple[str, bytes]:
     """Fetch a bounded public document, validating and pinning every redirect."""
     deadline = monotonic() + timeout
     for _ in range(3):
-        host, address = public_target(url, timeout=max(0, deadline - monotonic()))
+        host, address = public_target(url, timeout=max(0, deadline - monotonic()), proxy=proxy)
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("Document deadline exceeded")
         parsed = urlsplit(url)
-        pool = urllib3.HTTPSConnectionPool(
-            address, port=443, server_hostname=host, assert_hostname=host,
+        options = dict(
+            server_hostname=host, assert_hostname=host,
             cert_reqs="CERT_REQUIRED", ca_certs=certifi.where(),
             timeout=urllib3.Timeout(connect=min(3, remaining), read=remaining),
         )
+        # CONNECT goes to the validated IP. Host, SNI and certificate checks use the original name.
+        if proxy:
+            manager = _proxy_manager(proxy, **options)
+            pool = manager.connection_from_host(address, port=443, scheme="https")
+        else:
+            pool = urllib3.HTTPSConnectionPool(address, port=443, **options)
         response = None
         try:
             path = parsed.path or "/"

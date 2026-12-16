@@ -164,3 +164,57 @@ def test_public_reader_prefers_ipv4_and_checks_size_and_deadline(monkeypatch):
     monkeypatch.setattr(research_web, "monotonic", lambda: next(ticks))
     with pytest.raises(TimeoutError):
         research_web.fetch_public_bytes(URL)
+
+
+@pytest.mark.parametrize("method", [feeds.discover, feeds.read_feed])
+def test_feed_proxy_pins_verified_ip_and_keeps_tls_identity(monkeypatch, method):
+    from unittest.mock import Mock
+    proxy = "http://user:example@proxy.test:8080"
+    monkeypatch.setattr(feeds, "get_live_trading_proxies", lambda: {"https": proxy})
+    dns = Mock(return_value=SimpleNamespace(status_code=200, json=lambda: {
+        "Status": 0, "Answer": [{"type": 1, "data": "8.8.8.8"}]}))
+    monkeypatch.setattr(research_web.requests, "get", dns)
+    manager = Mock()
+    monkeypatch.setattr(research_web.urllib3, "ProxyManager", manager)
+    pool = manager.return_value.connection_from_host.return_value
+    response = pool.request.return_value
+    response.status = 200
+    response.headers = {"Content-Type": "application/rss+xml"}
+    response.read1.side_effect = [RSS, b""]
+    assert method(URL)
+    assert dns.call_args.kwargs["proxies"] == {"https": proxy}
+    assert not dns.call_args.kwargs["allow_redirects"]
+    assert manager.call_args.args == (proxy,)
+    options = manager.call_args.kwargs
+    assert options["server_hostname"] == options["assert_hostname"] == "example.org"
+    assert options["cert_reqs"] == "CERT_REQUIRED"
+    assert "proxy-authorization" in options["proxy_headers"]
+    manager.return_value.connection_from_host.assert_called_once_with("8.8.8.8", port=443, scheme="https")
+    headers = pool.request.call_args.kwargs["headers"]
+    assert headers["Host"] == "example.org" and "proxy-authorization" not in headers
+
+
+def test_feed_proxy_checks_every_redirect_and_never_falls_back_to_local_dns(monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.setattr(feeds, "get_live_trading_proxies", lambda: {"https": "http://proxy.test:8080"})
+    local = Mock(side_effect=AssertionError("unexpected local DNS"))
+    monkeypatch.setattr(research_web.socket, "getaddrinfo", local)
+    dns = Mock(return_value=SimpleNamespace(status_code=200, json=lambda: {
+        "Status": 0, "Answer": [{"type": 1, "data": "8.8.8.8"}]}))
+    monkeypatch.setattr(research_web.requests, "get", dns)
+    manager = Mock()
+    monkeypatch.setattr(research_web.urllib3, "ProxyManager", manager)
+    response = manager.return_value.connection_from_host.return_value.request.return_value
+    response.status = 302
+    response.headers = {"Location": "https://127.0.0.1/private"}
+    with pytest.raises(ValueError, match="public addresses"):
+        feeds.read_feed(URL)
+    dns.return_value.json = lambda: {"Status": 0, "Answer": [
+        {"type": 1, "data": "8.8.8.8"}, {"type": 1, "data": "10.0.0.1"}]}
+    with pytest.raises(ValueError, match="public addresses"):
+        feeds.discover(URL)
+    dns.side_effect = research_web.requests.Timeout()
+    with pytest.raises(ValueError, match="DNS lookup"):
+        feeds.discover(URL)
+    assert manager.call_count == 1
+    local.assert_not_called()

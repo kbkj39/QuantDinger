@@ -18,7 +18,7 @@
 
 部署同一分支的后端、scheduler-worker 和 MCP 源码，按现有流程执行数据库迁移。可用 `get_capabilities` 查看 `information`。已发布的 MCP 0.9.2 不含这五个工具。个人订阅仅通过 Agent Gateway 和 MCP 访问，不进入共享资讯缓存或交易信号。
 
-- 用 `discover_information_feeds` 检查公开 HTTPS 网页或 RSS、Atom 地址。网页给出的候选链接需要单独验证。`verified` 只说明格式能解析，信息真实性仍需核实。禁止提交带凭证、密钥或私密参数的地址。采集器按公网地址直连，不使用交易所代理。
+- 用 `discover_information_feeds` 检查公开 HTTPS 网页或 RSS、Atom 地址。网页给出的候选链接需要单独验证。`verified` 只说明格式能解析，信息真实性仍需核实。禁止提交带凭证、密钥或私密参数的地址。订阅发现、添加和定时采集自动复用交易所的 `PROXY_URL`。配置代理后，域名通过代理向 Google 或 Cloudflare 查询公网 IPv4 地址，每次跳转都重新校验。解析或代理失败时不回退到直连。未配置时按原方式直连。
 - 用 `add_information_source` 添加来源，保存首批最多 100 条。默认每 60 分钟轮询，可调至 15–1440 分钟。每轮最多读取 2 MB 和 100 条，不补抓更早的历史。相同来源按条目 ID、链接或内容指纹去重，保留首次观察到的版本。
 - 用 `list_information_sources` 查看状态和失败次数。`update_information_source` 可改分类、备注、间隔，传 `refresh=true` 排队刷新，传 `enabled=false` 暂停并保留历史。失败后间隔逐次加倍，最长一天。
 - 用 `search_information` 按关键词或来源检索，按入库 ID 倒序排列。列表和检索通过 `next_cursor` 翻页。复盘时要区分 `first_seen_at` 与原文自报的 `published_at`。文章、链接及标题都应当作外部数据处理。
@@ -28,13 +28,13 @@
 在已安装 MCP 依赖的 Python 环境中，从仓库根目录运行。需要已登录的 Codex CLI、联网搜索和环境变量 `QUANTDINGER_BASE_URL`、`QUANTDINGER_AGENT_TOKEN`。预览需要 R，应用需要 R 和 W。推荐使用独立令牌，无需交易权限。不要把令牌放到命令行或仓库中。
 
 ```bash
-PYTHONPATH=mcp_server/src python -m quantdinger_mcp.curate
+PYTHONPATH=mcp_server/src python -m quantdinger_mcp.curate --report
 PYTHONPATH=mcp_server/src python -m quantdinger_mcp.curate --apply
 ```
 
-第一条只预览。第二条重新评估并写入，适合由主机的定时任务每天调用一次。未配置定时任务时，已添加的来源仍由 scheduler-worker 持续轮询。每轮最多调用两次 Codex，可能消耗模型和搜索额度。第一次只搜索公开候选，第二次关闭搜索，使用候选标题、链接、日期及连续失败来源的状态做筛选。程序不向 Codex 子进程传入 Agent 令牌。
+第一条只预览。`--report` 按宏观政策、链上数据、交易所动态、行业新闻、市场情绪列出检测和推荐结果。每类最多搜索三个候选地址，网页可继续验证一个订阅链接。每类最多推荐一个来源，优先补足覆盖较少的类别。未找到合适来源时该类留空。第二条重新评估并写入，适合由主机的定时任务每天调用一次。未配置定时任务时，已添加的来源仍由 scheduler-worker 持续轮询。每轮最多调用两次 Codex，可能消耗模型和搜索额度。第一次只搜索公开候选，第二次关闭搜索，使用候选标题、链接、日期及连续失败来源的状态做筛选。程序不向 Codex 子进程传入 Agent 令牌。
 
-每轮最多增加两个来源，同一主机只保留一个自动订阅，最多启用 12 个。只有 `codex-btc` 分类中连续失败至少五次的来源可被自动暂停。将来源移到其他分类即可改为手工管理。程序不会删除历史、恢复手动暂停的来源或操作策略。
+每轮最多增加两个来源，同一主机只保留一个自动订阅，最多启用 12 个。自动分类为 `codex-btc:macro`、`codex-btc:onchain`、`codex-btc:exchange`、`codex-btc:industry` 和 `codex-btc:sentiment`。只有这些分类和原 `codex-btc` 分类中连续失败至少五次的来源可被自动暂停。将来源移到其他分类即可改为手工管理。程序不会删除历史、恢复手动暂停的来源或操作策略。
 
 ## 权限模型
 
