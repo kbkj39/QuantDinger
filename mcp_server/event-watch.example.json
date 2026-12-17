@@ -1,0 +1,6 @@
+{
+  "hypothesis": "观察指定账号是否披露自己已经买入或卖出 BTC。区分本人操作、链上转账、评论和转述。不确定时不交易。",
+  "accounts": ["glassnode", "cryptoquant_com", "lookonchain", "whale_alert"],
+  "symbols": ["BTC/USDT"],
+  "max_age_seconds": 900
+}

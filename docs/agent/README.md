@@ -35,6 +35,23 @@ PYTHONPATH=mcp_server/src python -m quantdinger_mcp.x_preview https://x.com/jack
 
 The first command uses Codex web search and may consume Codex usage. Omit handles to search for BTC posts automatically. The second verifies links directly without a model. Up to ten links are checked. No X key or login cookies are needed. Coverage and freshness depend on indexing and public embed availability. No subscription, persistence or trade is triggered.
 
+### Let Codex evaluate public X events
+
+Use the same Ubuntu environment as source curation below. Copy [the example](../../mcp_server/event-watch.example.json) and edit the hypothesis, pinned X handles, one to five permitted USDT spot pairs and maximum age (60–3600 seconds). The sample tests whether an author reports their own completed trade. The model considers other posts, recent OKX spot prices, volume and local event positions. Each batch produces at most one decision with supporting text, a reason and a condition for reconsideration. The host checks that trade evidence appears in the post and names the asset. Author and text checks cannot prove a trade occurred.
+
+```bash
+export PYTHONPATH=mcp_server/src
+python -m quantdinger_mcp.event_trader mcp_server/event-watch.example.json
+python -m quantdinger_mcp.event_trader mcp_server/event-watch.example.json --auto-manage --interval 300
+```
+
+Both commands preview only. The first checks once. The second runs in the foreground, curates at startup and daily, and waits five minutes between scans. Public search can miss or delay posts and consumes Codex usage. This is not a live feed. Append up to ten post URLs to the first command to skip search. Use `--review` for old posts without orders or deduplication, or `--discover` to update only the local watchlist. Pinned handles stay fixed. New model-selected authors require a verified sample and only subsequent posts qualify. Up to ten authors are watched in total.
+
+- Preview uses a hypothetical 1 USDT per order by default. To authorize simulated orders, use a dedicated R and T token with `paper_only=true`, `--confirm-paper` and an explicit positive `--max-usdt` per order. No automatic fallback between environments.
+- Live mode requires `--live-account` with an owned OKX credential ID, `--max-usdt`, a live-capable R and T token, the platform switch and typed confirmation of each order. No live polling. Model output cannot set size or permissions.
+- Only spot limit orders are supported. The host checks the original post and price again before submission and rejects price drift above 0.5%. Only one local event position is allowed. Sales are limited to recorded event fills. There is no automatic protective exit or synchronization with manual trades. Use a dedicated account and one host.
+- Local decisions and checkpoints live under `~/.local/state/quantdinger/event-trader/`. Deduplication and positions are shared across hypotheses for the same tenant, mode and account. Errors can stop polling. An unresolved submission, including a resting limit order or partial fill, blocks further orders. Reconcile the checkpoint against Gateway records and exchange fills before restarting. Never delete it to retry an uncertain order.
+
 ### One Codex review on Ubuntu
 
 Use the repository root and a Python environment with the MCP dependencies installed. Sign in to Codex CLI with web search available. Set `QUANTDINGER_BASE_URL` and `QUANTDINGER_AGENT_TOKEN` in the environment. Use a dedicated R token for preview or R and W for writes. No trading scopes are needed. Keep credentials out of commands and source control.

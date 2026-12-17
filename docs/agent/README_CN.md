@@ -34,6 +34,23 @@ PYTHONPATH=mcp_server/src python -m quantdinger_mcp.x_preview https://x.com/jack
 
 第一条使用 Codex 联网搜索候选链接，最多校验十条，可能消耗 Codex 额度。省略账号时自动寻找 BTC 相关帖子。第二条直接核验链接，不调用模型。无需 X 密钥或登录 Cookie。结果取决于搜索索引和公开嵌入可用性，无法保证实时性或完整性。预览不自动订阅、入库或交易。
 
+### 用 Codex 判断 X 公开事件
+
+使用下文 Ubuntu 选源的运行环境。复制[示例配置](../../mcp_server/event-watch.example.json)，设置研究假设、固定关注账号、允许的 1 至 5 个 USDT 现货交易对和消息时效（60 至 3600 秒）。示例研究作者是否披露本人已完成的交易。模型结合多条帖子、OKX 现货报价、近期分钟价量和本机事件持仓，每批最多给出一个交易判断，附原文证据、理由和重新评估条件。程序检查证据是否来自原帖并包含资产标识。核对账号和文字无法证明作者确实成交。
+
+```bash
+export PYTHONPATH=mcp_server/src
+python -m quantdinger_mcp.event_trader mcp_server/event-watch.example.json
+python -m quantdinger_mcp.event_trader mcp_server/event-watch.example.json --auto-manage --interval 300
+```
+
+两条命令均只做预览。第一条检查一次。第二条在前台运行，启动时和此后每天复核账号，每轮巡查结束后等待五分钟。公开搜索消耗 Codex 额度，可能漏帖或延迟，没有实时推送。第一条命令后可附最多十条公开帖子链接以跳过搜索。加 `--review` 可复核旧帖，不下单、不消耗去重记录。加 `--discover` 只更新本机关注列表。手工固定的账号始终保留，模型新增的账号需有核验过的样本，只有收录后发布的新帖才有资格触发交易。合计最多十个账号。
+
+- 预览默认假设每笔 1 USDT。授权模拟下单需要独立的 R 和 T 权限令牌且 `paper_only=true`，同时传入 `--confirm-paper` 和大于零的单笔上限 `--max-usdt`。环境不符时停止。
+- 实盘需要通过 `--live-account` 指定本人 OKX 凭证 ID，提供 `--max-usdt`、具备实盘能力的 R 和 T 令牌、已开启的平台实盘开关，并在终端逐笔输入确认。实盘不支持连续轮询。模型不能自行扩大额度或权限。
+- 只支持现货限价单。下单前重新核对原帖和报价，价格偏移超过 0.5% 时放弃。最多持有一个本机事件仓位，只能卖出已记录的事件成交数量。没有自动保护性退出，也不会同步手工交易。建议独立账户、单机运行。
+- 本机决策和进度记录位于 `~/.local/state/quantdinger/event-trader/`。同一用户、模式和账户的不同假设共享去重和仓位记录。异常可能中止轮询。订单未确认、挂单或部分成交时阻止继续下单。恢复前需按网关订单记录和交易所成交核对本机状态，切勿直接删除记录重试。
+
 ### 在 Ubuntu 上运行一次 Codex 选源
 
 在已安装 MCP 依赖的 Python 环境中，从仓库根目录运行。需要已登录的 Codex CLI、联网搜索和环境变量 `QUANTDINGER_BASE_URL`、`QUANTDINGER_AGENT_TOKEN`。预览需要 R，应用需要 R 和 W。推荐使用独立令牌，无需交易权限。不要把令牌放到命令行或仓库中。

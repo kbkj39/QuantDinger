@@ -28,7 +28,7 @@ Avoid price predictions, advertisements, reposts, private groups and credential-
 Never make trades or issue financial instructions. Prefer no change when evidence is weak."""
 
 
-def _ask(prompt, fields, *, search=False):
+def _ask(prompt, fields, *, search=False, objective=OBJECTIVE):
     schema = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
     env = {k: os.environ[k] for k in ("HOME", "PATH", "CODEX_HOME", "LANG") if k in os.environ}
     with tempfile.TemporaryDirectory() as tmp:
@@ -39,7 +39,7 @@ def _ask(prompt, fields, *, search=False):
             "--skip-git-repo-check", "-c", "features.shell_tool=false",
             "-c", 'web_search="live"' if search else 'web_search="disabled"',
             "--output-schema", str(spec), "--output-last-message", str(output), "-",
-        ], cwd=tmp, input=OBJECTIVE + "\n" + prompt, env=env, text=True, check=True, timeout=300,
+        ], cwd=tmp, input=objective + "\n" + prompt, env=env, text=True, check=True, timeout=300,
            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return json.loads(output.read_text(encoding="utf-8"))
 
