@@ -4,6 +4,7 @@ from lxml.etree import XMLSyntaxError
 from urllib3.exceptions import HTTPError
 
 from app.data_providers.information_feeds import discover
+from app.data_providers.x_posts import preview_x_post
 from app.services import information
 from app.utils.agent_auth import SCOPE_R, SCOPE_W, agent_required, current_user_id
 from . import agent_v1_bp
@@ -21,7 +22,8 @@ def _page():
 @agent_required(SCOPE_R)
 def discover_information_feeds():
     try:
-        return envelope(discover(request.args.get("url")))
+        url = request.args.get("url")
+        return envelope(preview_x_post(url) or discover(url))
     except (ValueError, XMLSyntaxError, HTTPError, OSError):
         return error(400, "invalid_or_unavailable_public_document")
 

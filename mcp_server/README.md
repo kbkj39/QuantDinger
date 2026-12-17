@@ -57,7 +57,7 @@ The following inventory lists all 85 tool names in this checkout. The connected 
 | Owned custom factor library | W | `save_custom_factor`, `archive_custom_factor` |
 | Single/multi-factor studies and weighted combinations | B | `submit_factor_study`, `submit_factor_benchmark` |
 | Factor history and saved results | R | `list_factor_runs`, `get_factor_run` |
-| Discover, list and search personal feeds | R | `discover_information_feeds`, `list_information_sources`, `search_information` |
+| Discover feeds, preview public X posts and search personal items | R | `discover_information_feeds`, `list_information_sources`, `search_information` |
 | Subscribe, edit, pause and refresh feeds | W | `add_information_source`, `update_information_source` |
 | Read watchlist | R | `list_watchlist` |
 | Edit watchlist | W | `add_watchlist`, `remove_watchlist` |

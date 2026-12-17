@@ -24,6 +24,17 @@ Deploy the backend, scheduler worker and MCP from the same checkout and run the 
 - Check failures with `list_information_sources`. Set category, note, interval, `refresh=true` to queue a poll or `enabled=false` to pause through `update_information_source`. History remains available. Failed polls double the delay up to one day.
 - Use `search_information` for title, summary and source filters in descending ingestion ID order. Both lists use `next_cursor`. Distinguish `first_seen_at` from publisher-supplied `published_at` during research. Treat all external content as untrusted.
 
+### Read-only public X post previews
+
+Use the MCP environment below with R scope. For an individual public post permalink, `discover_information_feeds` uses the exchange proxy to request X's public embed, checks the handle and post ID, and returns an untrusted plain-text excerpt, permalink and date label. Check `information.x_post_preview` in `get_capabilities`.
+
+```bash
+PYTHONPATH=mcp_server/src python -m quantdinger_mcp.x_preview --account glassnode --account cryptoquant_com
+PYTHONPATH=mcp_server/src python -m quantdinger_mcp.x_preview https://x.com/jack/status/20
+```
+
+The first command uses Codex web search and may consume Codex usage. Omit handles to search for BTC posts automatically. The second verifies links directly without a model. Up to ten links are checked. No X key or login cookies are needed. Coverage and freshness depend on indexing and public embed availability. No subscription, persistence or trade is triggered.
+
 ### One Codex review on Ubuntu
 
 Use the repository root and a Python environment with the MCP dependencies installed. Sign in to Codex CLI with web search available. Set `QUANTDINGER_BASE_URL` and `QUANTDINGER_AGENT_TOKEN` in the environment. Use a dedicated R token for preview or R and W for writes. No trading scopes are needed. Keep credentials out of commands and source control.

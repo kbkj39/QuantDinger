@@ -321,3 +321,10 @@ def test_information_contract_write_keys_and_limits():
         assert any(p["name"] == "Idempotency-Key" and p["required"] for p in operation["parameters"])
         interval = operation["requestBody"]["content"]["application/json"]["schema"]["properties"]["intervalMinutes"]
         assert (interval["minimum"], interval["maximum"]) == (15, 1440)
+
+
+def test_x_preview_uses_public_feed_read_contract():
+    paths = json.loads((BACKEND_ROOT / "docs/agent/agent-openapi.json").read_text())["paths"]
+    operation = paths["/api/agent/v1/information/discover"]["get"]
+    assert operation["x-scope-class"] == "R"
+    assert "kind=x_post" in operation["responses"]["200"]["description"]

@@ -2121,7 +2121,7 @@
     },
     "/api/agent/v1/information/discover": {
       "get": {
-        "summary": "Probe a page for alternate feeds or preview RSS/Atom",
+        "summary": "Probe a page for alternate feeds, preview RSS/Atom or verify a public X post permalink",
         "x-scope-class": "R",
         "parameters": [
           {
@@ -2138,7 +2138,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Untrusted feeds and verified flag. A verified feed includes count and up to five sample items."
+            "description": "Untrusted feeds and verified flag. A verified feed includes count and up to five sample items. A verified public X post instead returns kind=x_post, verified=true, empty feeds, and post with id, author, link, date_label, excerpt and truncated. Preview only, no subscription."
           }
         }
       }

@@ -90,6 +90,9 @@ def _candidates(api, existing, report):
             if probe.get("status") in (401, 403, 429):
                 _checked(probe)
             continue
+        if probe.get("kind") == "x_post":
+            check["status"] = "preview_only"
+            continue
         if not probe["verified"]:
             check["status"] = "page"
             if not alternate and probe["feeds"]:

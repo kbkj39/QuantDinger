@@ -18,7 +18,7 @@ def capabilities():
     return envelope({
         "contract_version": "2026-12-07",
         "scopes": str(current_token().get("scopes") or "R").split(","),
-        "information": {"formats": ["rss", "atom"], "public_https_only": True,
+        "information": {"formats": ["rss", "atom"], "x_post_preview": True, "public_https_only": True,
                         "min_interval_minutes": 15, "max_interval_minutes": 1440},
         "research": {"factor_modes": ["single", "multiple", "weighted_combination"],
                      "evolution_methods": ["ai", "random", "grid", "tpe"],

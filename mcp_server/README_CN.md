@@ -55,7 +55,7 @@ Docker 构建默认使用官方 PyPI。需要镜像源时，在 `mcp_server` 目
 | 自定义因子保存与归档 | W | `save_custom_factor`, `archive_custom_factor` |
 | 单因子、多因子与加权组合研究 | B | `submit_factor_study`, `submit_factor_benchmark` |
 | 因子研究历史与结果 | R | `list_factor_runs`, `get_factor_run` |
-| 发现与查看个人订阅、检索资讯 | R | `discover_information_feeds`, `list_information_sources`, `search_information` |
+| 发现订阅、预览 X 公开帖、检索资讯 | R | `discover_information_feeds`, `list_information_sources`, `search_information` |
 | 添加、调整、暂停与刷新订阅 | W | `add_information_source`, `update_information_source` |
 | 查看自选列表 | R | `list_watchlist` |
 | 编辑自选列表 | W | `add_watchlist`, `remove_watchlist` |

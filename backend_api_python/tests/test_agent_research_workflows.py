@@ -308,3 +308,15 @@ def test_information_gateway_scope_and_owner(client, authorized, monkeypatch):
     monkeypatch.setattr(information, "update_source", patch)
     assert client.patch(base + "/8", headers=HEADERS, json={"enabled": False}).status_code == 404
     patch.assert_called_once_with(7, 8, {"enabled": False})
+
+
+def test_public_x_preview_only_uses_read_scope(client, authorized, monkeypatch):
+    from app.routes.agent_v1 import information
+    preview = Mock(return_value={"kind": "x_post", "verified": True, "feeds": [], "post": {"id": "23"}})
+    monkeypatch.setattr(information, "preview_x_post", preview)
+    monkeypatch.setattr(information, "discover", Mock(side_effect=AssertionError("Unexpected feed probe")))
+    authorized["scopes"] = "R"
+    response = client.get("/api/agent/v1/information/discover",
+                          query_string={"url": "https://x.com/example/status/23"}, headers=HEADERS)
+    assert response.status_code == 200 and response.get_json()["data"]["post"]["id"] == "23"
+    preview.assert_called_once_with("https://x.com/example/status/23")
